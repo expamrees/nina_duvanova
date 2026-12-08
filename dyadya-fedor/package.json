@@ -1,0 +1,9 @@
+{
+  "name": "dyadya-fedor",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "csv-parse": "6.1.0",
+    "fflate": "0.8.2"
+  }
+}

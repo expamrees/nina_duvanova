@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f7f3">
+    <title>Дядя Федор — кабинет рассылок</title>
+    <link rel="icon" href="/assets/avatar.png">
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/cabinet.js"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Навигация">
+        <a class="brand" href="#campaigns">
+          <img class="brand-avatar" src="/assets/avatar.png" alt="" width="42" height="42">
+          <span class="brand-copy"><strong class="brand-name">Дядя Федор</strong><small class="brand-note">Кабинет рассылок</small></span>
+        </a>
+        <nav class="nav" id="nav">
+          <a class="nav-link" href="#campaigns"><span class="nav-icon" aria-hidden="true">✉</span>Рассылки</a>
+          <a class="nav-link" href="#groups"><span class="nav-icon" aria-hidden="true">▤</span>Группы подписчиков</a>
+          <a class="nav-link" href="#people"><span class="nav-icon" aria-hidden="true">♙</span>Подписчики</a>
+          <a class="nav-link" href="#channels"><span class="nav-icon" aria-hidden="true">⌘</span>Каналы</a>
+        </nav>
+        <div class="sidebar-foot"><span class="badge" data-status="active">Локальный прототип</span></div>
+      </aside>
+      <div class="content">
+        <header class="topbar">
+          <label class="channel-select"><span>Сообщество</span><select id="channel" aria-label="Активное сообщество"></select></label>
+          <a id="inbox-link" class="btn secondary" href="/inbox" target="_blank" rel="noopener">Тестовые диалоги <span aria-hidden="true">↗</span></a>
+        </header>
+        <main id="workspace" class="workspace" aria-live="polite"><p class="muted">Загрузка кабинета…</p></main>
+      </div>
+    </div>
+    <dialog class="modal" id="dialog"></dialog>
+    <div class="toast" id="toast" hidden role="status"></div>
+  </body>
+</html>
