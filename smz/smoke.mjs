@@ -965,7 +965,12 @@ try {
   assert.ok(copyPrepare);
   const pdfPath=await navigate(copyScope(copyPayment),'prepare-source-payment',{case:copyCase,version:copyPrepare});
   const copyPreview=await (await testGet(pdfPath)).text();
-  assert.match(copyPreview,/10\s?900\s?₽/);
+  const defaultClubPosition=contractorCatalogs.club.catalog.flatMap(group=>group.items)
+    .find(position=>position.id==='club-operations-3');
+  assert.ok(defaultClubPosition);
+  const rublesPattern=amount=>new Intl.NumberFormat('ru-RU').format(amount).replace(/\s/g,'\\s?')+'\\s?₽';
+  const copyTotal=2*3000+4*600+5*defaultClubPosition.defaultRate+500;
+  assert.match(copyPreview,new RegExp(rublesPattern(copyTotal)));
   assert.match(copyPreview,/Подготовка текста карточки продукта/);
   assert.match(copyPreview,/за 1 карточку/);
   assert.match(copyPreview,/Редактура текста партнёрской публикации/);
@@ -989,9 +994,10 @@ try {
   assert.ok(techButton);
   const techPDF=await navigate(techPayment+'?run='+techRun+'&role=staff','prepare-source-payment',{case:techCase,version:techButton});
   const techPreview=await (await testGet(techPDF)).text();
-  assert.match(techPreview,/6 × 500\s?₽ за 1 час/);
+  const techRestoreRate=techPositions.find(position=>position.id==='tech-restore-id').defaultRate;
+  assert.match(techPreview,new RegExp('6 × '+rublesPattern(techRestoreRate)+' за 1 час'));
   assert.match(techPreview,/2 × 1\s?000\s?₽ за 1 выгрузку/);
-  assert.match(techPreview,/5\s?000\s?₽/);
+  assert.match(techPreview,new RegExp(rublesPattern(6*techRestoreRate+2*1000)));
   const assistantProfile=await navigate(techControls,'test-start',{preset:'assistant'});
   const assistantRun=(await (await testGet(assistantProfile)).text()).match(/\?run=([\w-]+)/)?.[1];
   const assistantControls=testHome+'?run='+assistantRun;
@@ -1006,9 +1012,11 @@ try {
   const assistantPDF=await navigate(assistantPayment+'?run='+assistantRun+'&role=staff','prepare-source-payment',
     {case:assistantCase,version:assistantButton});
   const assistantPreview=await (await testGet(assistantPDF)).text();
-  assert.match(assistantPreview,/2 × 3\s?400\s?₽ за 1 комплект из 5 карточек/);
-  assert.match(assistantPreview,/3 × 250\s?₽ за 1 ссылку/);
-  assert.match(assistantPreview,/7\s?550\s?₽/);
+  const carouselRate=assistantPositions.find(position=>position.id==='assistant-carousel').defaultRate;
+  const utmRate=assistantPositions.find(position=>position.id==='assistant-utm').defaultRate;
+  assert.match(assistantPreview,new RegExp('2 × '+rublesPattern(carouselRate)+' за 1 комплект из 5 карточек'));
+  assert.match(assistantPreview,new RegExp('3 × '+rublesPattern(utmRate)+' за 1 ссылку'));
+  assert.match(assistantPreview,new RegExp(rublesPattern(2*carouselRate+3*utmRate)));
   const archivedPeriod='2025-01';
   success(await post('staff','login',{email:'staff@example.test',password:passwords.password}));
   success(await post('admin','contract-details',{user:staff,contractDate:'2025-01-24',ends:'2025-02-04'}));
