@@ -2,3 +2,8 @@
 .local-data
 node_modules
 README.md
+.env
+.env.*
+*.sqlite*
+exports
+backups

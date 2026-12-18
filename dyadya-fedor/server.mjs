@@ -8,12 +8,16 @@ import {
   now, personView, required, seed, text, topicConsent, url,
 } from './model.mjs';
 import { importSubscribers } from './imports.mjs';
+import { vkAllowsMessages, vkConfig, vkUser } from './vk.mjs';
+import { adminAuth } from './admin-auth.mjs';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
+const pilotConfig = vkConfig(process.env);
 const dataDir = resolve(process.env.DATA_DIR || '.local-data');
 mkdirSync(dataDir, { recursive: true });
 const storage = new DatabaseSync(join(dataDir, 'fedor.sqlite'));
 storage.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, json TEXT NOT NULL);');
+const webAdmin = pilotConfig && process.env.ADMIN_WEB === '1' ? adminAuth(storage) : null;
 const load = storage.prepare('SELECT json FROM state WHERE id = 1');
 const save = storage.prepare('INSERT INTO state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json');
 if (!load.get()) save.run(JSON.stringify(seed()));
@@ -24,7 +28,7 @@ const getChannel = (db, channel) => byId(db.channels, channel || '1', 'Сооб�
 const getPerson = (db, channel, personId) => byId(db.people.filter(person => person.channel === channel), personId, 'Аккаунт не найден в этом сообществе.');
 const groupBySlug = (db, slug) => db.groups.find(group => group.slug === slug && group.published && group.visibility !== 'internal') ?? fail('Подписная страница не опубликована или не найдена.', 404);
 const channelPeople = (db, channel) => db.people.filter(person => person.channel === channel);
-const demoPeople = (db, channel) => channelPeople(db, channel).filter(person => !person.importOnly);
+const demoPeople = (db, channel) => channelPeople(db, channel).filter(person => !person.importOnly && !person.vkPilot);
 
 function campaignView(db, campaign) {
   const links = db.links.filter(link => link.run === campaign.id);
@@ -252,7 +256,7 @@ function changeApi(db, path, input) {
   if (path === '/api/channels') return newChannel(db, input);
   if (path === '/api/demo/people') {
     const person = createPerson(db, getChannel(db, input.channel).id, input);
-    if (person.importOnly) fail('Для демо используйте отдельный тестовый VK ID.', 409);
+    if (person.importOnly || person.vkPilot) fail('Для демо используйте отдельный тестовый VK ID.', 409);
     return person;
   }
   if (path === '/api/subscribe') return subscribe(db, input);
@@ -342,6 +346,7 @@ const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 function servePage(path, response) {
   let file;
   if (path === '/') file = 'index.html';
+  else if (['/login', '/account'].includes(path) && webAdmin) file = 'account.html';
   else if (/^\/p\/[^/]+$/.test(path) || ['/subscriptions', '/inbox'].includes(path)) file = 'demo.html';
   else if (path === '/assets/avatar.png') file = 'assets/avatar.png';
   else if (/^\/[a-z][\w-]*\.(js|css)$/.test(path)) file = basename(path);
@@ -349,39 +354,160 @@ function servePage(path, response) {
   let body;
   try { body = readFileSync(join(publicDir, file)); }
   catch { fail('Страница пока недоступна.', 404); }
+  if (file === 'index.html' && webAdmin) body = body.toString().replace('<!-- account-link -->', '<a class="nav-link" href="/account">Настройки входа</a>');
   response.writeHead(200, { 'Content-Type': mime[extname(file)], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   response.end(body);
+}
+
+function vkTopic(db, viewer, slug) {
+  const group = groupBySlug(db, slug);
+  const channel = getChannel(db, group.channel);
+  if (!pilotConfig.groups.has(channel.vkId) || (viewer.groupId && viewer.groupId !== channel.vkId)) {
+    fail('Страница для этого сообщества не найдена.', 404);
+  }
+  return { group, channel };
+}
+
+function vkPageState(db, viewer, slug) {
+  if (!slug) {
+    const channelIds = new Set(db.channels.filter(channel => pilotConfig.groups.has(channel.vkId)
+      && (!viewer.groupId || viewer.groupId === channel.vkId)).map(channel => channel.id));
+    return { topics: db.groups.filter(group => group.published && group.visibility === 'public' && channelIds.has(group.channel))
+      .map(group => ({ title: group.title || group.name, slug: group.slug })) };
+  }
+  const { group, channel } = vkTopic(db, viewer, slug);
+  const person = channelPeople(db, channel.id).find(item => item.vkId === viewer.id);
+  return {
+    groupId: channel.vkId, title: group.title || group.name, description: group.description,
+    subscribed: Boolean(!person?.stopped && !person?.importSuppressed
+      && person?.groups.some(membership => membership.id === group.id && topicConsent(membership))),
+  };
+}
+
+async function vkAction(input) {
+  const viewer = vkUser(input.launch, pilotConfig);
+  const slug = text(input.slug, 120);
+  if (input.action === 'state') return vkPageState(read(), viewer, slug);
+  if (!slug || !['subscribe', 'unsubscribe'].includes(input.action)) fail('Выберите подписку.', 400);
+  if (input.action === 'subscribe') {
+    if (input.consent !== true) fail('Подтвердите подписку.');
+    const { channel } = vkTopic(read(), viewer, slug);
+    if (!await vkAllowsMessages(pilotConfig, channel.vkId, viewer.id)) fail('Разрешите сообщения от сообщества ВКонтакте.', 403);
+  }
+  const db = read();
+  const { group, channel } = vkTopic(db, viewer, slug);
+  let person = channelPeople(db, channel.id).find(item => item.vkId === viewer.id);
+  if (input.action === 'subscribe') {
+    if (person?.importSuppressed) fail('Для профиля действует ограничение отправки. Обратитесь к администратору сообщества.', 403);
+    person ||= createPerson(db, channel.id, { vkId: viewer.id, name: 'VK ' + viewer.id });
+    person.vkPilot = true;
+    person.allowed = true;
+    person.stopped = false;
+    if (addMembership(person, group.id, 'page', input.utm)) {
+      person.groups.find(membership => membership.id === group.id).events.at(-1).consentVersion = 'vk-pilot-v1';
+    }
+  } else if (person) {
+    deactivate(person, person.groups.find(membership => membership.id === group.id), now());
+  }
+  write(db);
+  return vkPageState(db, viewer, slug);
+}
+
+const vkAssets = new Map([
+  ['/', 'vk.html'], ['/vk.js', 'vk.js'], ['/demo.css', 'demo.css'], ['/assets/avatar.png', 'assets/avatar.png'],
+]);
+
+const vkServer = pilotConfig && createServer(async (request, response) => {
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    if (request.headers.host !== pilotConfig.host) fail('Страница не найдена.', 404);
+    const address = new URL(request.url, pilotConfig.origin);
+    const { pathname: path, searchParams } = address;
+    if (request.method === 'POST' && path === '/api/vk') {
+      if (request.headers.origin !== pilotConfig.origin) fail('Не удалось подтвердить адрес приложения.', 403);
+      return responseJson(response, await vkAction(await jsonBody(request, 16384)));
+    }
+    const vkEntry = path === '/vk' || (path === '/' && (!webAdmin || searchParams.has('vk_app_id') || searchParams.has('sign')));
+    const asset = request.method === 'GET' && (vkEntry ? 'vk.html' : path !== '/' && vkAssets.get(path));
+    if (!asset && webAdmin) return await cabinet(request, response, address, false);
+    if (!asset) fail('Страница не найдена.', 404);
+    const body = readFileSync(join(publicDir, asset));
+    response.writeHead(200, {
+      'Content-Type': mime[extname(asset)], 'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'self'; script-src 'self' https://unpkg.com; object-src 'none'; base-uri 'none'",
+    });
+    response.end(body);
+  } catch (error) {
+    responseJson(response, { error: error.status ? error.message : 'Ошибка сервера.' }, error.status || 500);
+  }
+});
+
+async function cabinet(request, response, address, local) {
+  const path = address.pathname;
+  const origin = local ? `http://${request.headers.host}` : pilotConfig.origin;
+  if (request.headers.origin && request.headers.origin !== origin) fail('Запрос должен быть отправлен из кабинета.', 403);
+  if (webAdmin) {
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    const authenticated = local || webAdmin.session(request);
+    if (path === '/api/auth/status' && request.method === 'GET') {
+      return responseJson(response, { configured: webAdmin.configured(), local, authenticated: Boolean(authenticated) });
+    }
+    if (request.method === 'POST' && (!local || path.startsWith('/api/auth/')) && request.headers.origin !== origin) {
+      fail('Не удалось подтвердить адрес кабинета.', 403);
+    }
+    if (path === '/api/auth/login' && request.method === 'POST' && !local) {
+      webAdmin.login(await jsonBody(request, 4096), response);
+      return responseJson(response, { ok: true });
+    }
+    if (!authenticated) {
+      if (request.method === 'GET' && ['/login', '/styles.css', '/account.css', '/account.js'].includes(path)) return servePage(path, response);
+      if (request.method === 'GET' && !path.startsWith('/api/')) {
+        response.writeHead(303, { Location: '/login', 'Cache-Control': 'no-store' });
+        return response.end();
+      }
+      fail('Войдите в кабинет.', 401);
+    }
+    if (path === '/api/auth/password' && request.method === 'POST') {
+      webAdmin.change(await jsonBody(request, 4096), request, response, local);
+      return responseJson(response, { ok: true });
+    }
+    if (path === '/api/auth/logout' && request.method === 'POST' && !local) {
+      webAdmin.logout(request, response);
+      return responseJson(response, { ok: true });
+    }
+  }
+  if (request.method === 'GET' && path.startsWith('/api/')) return responseJson(response, readApi(read(), path, address.searchParams));
+  if (request.method === 'POST' && path.startsWith('/api/')) {
+    const body = await jsonBody(request, path.startsWith('/api/import/') ? 34 * 1024 * 1024 : undefined);
+    const db = read();
+    const result = changeApi(db, path, body);
+    if (path !== '/api/audience' && path !== '/api/import/preview') write(db);
+    return responseJson(response, result);
+  }
+  if (request.method === 'GET' && path.startsWith('/r/')) {
+    const db = read();
+    const link = byId(db.links, path.slice(3), 'Ссылка не найдена.');
+    link.clicks++;
+    const person = byId(db.people, link.person);
+    person.lastClick = now();
+    const destination = url(link.destination);
+    write(db);
+    response.writeHead(302, { Location: destination, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return response.end();
+  }
+  if (request.method === 'GET') return servePage(path, response);
+  fail('Метод запроса не поддерживается.', 405);
 }
 
 const server = createServer(async (request, response) => {
   try {
     const host = request.headers.host || '';
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) fail('Откройте приложение через локальный адрес.', 403);
-    if (request.headers.origin && request.headers.origin !== `http://${host}`) fail('Запрос должен быть отправлен с локальной страницы.', 403);
     const address = new URL(request.url, `http://${host}`);
-    const path = address.pathname;
-    if (request.method === 'GET' && path === '/health') return responseJson(response, { ok: true, mode: 'local-demo' });
-    if (request.method === 'GET' && path.startsWith('/api/')) return responseJson(response, readApi(read(), path, address.searchParams));
-    if (request.method === 'POST' && path.startsWith('/api/')) {
-      const body = await jsonBody(request, path.startsWith('/api/import/') ? 34 * 1024 * 1024 : undefined);
-      const db = read();
-      const result = changeApi(db, path, body);
-      if (path !== '/api/audience' && path !== '/api/import/preview') write(db);
-      return responseJson(response, result);
-    }
-    if (request.method === 'GET' && path.startsWith('/r/')) {
-      const db = read();
-      const link = byId(db.links, path.slice(3), 'Ссылка не найдена.');
-      link.clicks++;
-      const person = byId(db.people, link.person);
-      person.lastClick = now();
-      const destination = url(link.destination);
-      write(db);
-      response.writeHead(302, { Location: destination, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      return response.end();
-    }
-    if (request.method === 'GET') return servePage(path, response);
-    fail('Метод запроса не поддерживается.', 405);
+    if (request.method === 'GET' && address.pathname === '/health') return responseJson(response, { ok: true, mode: 'local-demo' });
+    return await cabinet(request, response, address, true);
   } catch (error) {
     if (!error.status) console.error(error);
     if (!response.headersSent) responseJson(response, { error: error.status ? error.message : 'Ошибка локального сервера.' }, error.status || 500);
@@ -393,10 +519,12 @@ const timer = setInterval(() => {
   catch (error) { console.error('Очередь рассылок:', error); }
 }, 500);
 timer.unref();
+if (vkServer) vkServer.listen(pilotConfig.port, process.env.HOST || '127.0.0.1');
 server.listen(Number(process.env.PORT || 3196), process.env.HOST || '127.0.0.1', () => {
   console.log('Дядя Федор: http://127.0.0.1:' + server.address().port);
 });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   clearInterval(timer);
-  server.close(() => storage.close());
+  if (vkServer) vkServer.close(() => server.close(() => storage.close()));
+  else server.close(() => storage.close());
 });
