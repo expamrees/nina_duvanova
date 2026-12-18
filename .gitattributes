@@ -7,3 +7,4 @@
 *.html text eol=lf
 *.cmd text eol=crlf
 *.docx binary
+/production/** -text !eol

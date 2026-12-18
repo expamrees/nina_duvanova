@@ -30,6 +30,7 @@ docker compose -f dyadya-fedor/compose.yaml up --build -d
 - [Текущее состояние и окружения](docs/PROJECT_STATE.md)
 - [История изменений](CHANGELOG.md)
 - [Первичный аудит](docs/audits/2026-12-18.md) и [карта исходников](docs/SOURCE_INVENTORY.md)
+- [Снимок исходников запущенных контейнеров](production/2026-12-18/)
 - [Архитектурные решения](docs/decisions/)
 - [Технические задания](docs/specs/)
 - [Правила для следующих задач](AGENTS.md)
