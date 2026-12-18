@@ -1,0 +1,26 @@
+name: smz-demo
+services:
+  smz:
+    build: .
+    command: ["sh", "-c", "node demo.mjs && exec node server.mjs"]
+    init: true
+    environment:
+      SMZ_DEMO: "1"
+      SMZ_LOCAL: "1"
+      SMZ_HOST: 0.0.0.0
+      SMZ_PORT: "3192"
+      SMZ_ORIGIN: http://localhost:3192
+      SMZ_RECEIPT_EMAIL: receipts@example.test
+    ports:
+      - "127.0.0.1:3192:3192"
+    volumes:
+      - demo-data:/var/lib/smz
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3192/smz/health').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  demo-data:

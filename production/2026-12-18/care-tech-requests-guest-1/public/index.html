@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Анкета участницы клуба для рубрики «В гостях у дзенушки».">
+  <title>В гостях у дзенушки</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./form.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Клуб «Женщина-ДЗЕН»</p>
+      <h1>В гостях<br>у дзенушки</h1>
+    </header>
+    <section class="paper" aria-labelledby="form-title">
+      <h2 id="form-title">Ваша история</h2>
+      <form id="story" hidden>
+        <div class="names">
+          <label>Имя<input name="firstName" autocomplete="given-name" maxlength="80" required></label>
+          <label>Фамилия<input name="lastName" autocomplete="family-name" maxlength="80" required></label>
+        </div>
+        <div id="questions"></div>
+        <p class="hint">Пожалуйста, не указывайте домашний адрес и контакты в ответах.</p>
+        <button type="submit">Отправить историю <span aria-hidden="true">↗</span></button>
+      </form>
+      <p id="status" role="status" tabindex="-1"></p>
+      <noscript>Включите JavaScript, чтобы заполнить анкету.</noscript>
+    </section>
+  </main>
+</body>
+</html>

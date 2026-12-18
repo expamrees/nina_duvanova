@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лёгкие ноги без боли — видеокурс Нины Дувановой</title>
+  <style>
+    html { font-size: 10px; }
+    body { margin: 0; font-size: 14px; }
+    .tks-preview-order { padding: 32px 0 44px; border-top: 1px solid #d3e2df; }
+    .tks-preview-order p { margin: 10px 0 14px; }
+.tks-landing,
+.tks-landing *,
+.tks-landing *::before,
+.tks-landing *::after {
+  box-sizing: border-box;
+}
+
+.tks-landing {
+  --tks-ink: #002742;
+  --tks-text: #314957;
+  --tks-mint: #e1f7f1;
+  --tks-line: #d3e2df;
+  --tks-form-border: #90aba3;
+  --tks-red: #dc403b;
+  --tks-red-hover: #bb302c;
+  color: var(--tks-ink);
+  background: #fff;
+  font: 400 18px/1.55 Roboto, Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.tks-landing :is(h1, h2, h3, p, ul, ol) {
+  margin: 0;
+}
+
+.tks-landing :is(h1, h2, h3) {
+  color: inherit;
+  font-family: inherit;
+  font-weight: 700;
+}
+
+.tks-landing h1 {
+  font-size: clamp(38px, 6vw, 74px);
+  line-height: 1.04;
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+
+.tks-landing h2 {
+  font-size: clamp(30px, 4vw, 48px);
+  line-height: 1.13;
+  letter-spacing: -.03em;
+}
+
+.tks-landing h3 {
+  font-size: 19px;
+  line-height: 1.27;
+}
+
+.tks-landing p {
+  color: var(--tks-text);
+}
+
+.tks-landing a {
+  color: var(--tks-ink);
+}
+
+.tks-landing :is(a, summary):focus-visible {
+  outline: 2px solid var(--tks-ink);
+  outline-offset: 4px;
+}
+
+.tks-landing [id],
+#tks-order {
+  scroll-margin-top: 20px;
+}
+
+.tks-shell {
+  width: min(1060px, calc(100% - 64px));
+  margin-inline: auto;
+}
+
+.tks-header {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-header-inner,
+.tks-nav,
+.tks-actions,
+.tks-purchase {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.tks-header-inner {
+  min-height: 65px;
+  justify-content: space-between;
+}
+
+.tks-landing .tks-brand,
+.tks-nav a,
+.tks-text-link {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.tks-nav a:hover,
+.tks-text-link {
+  text-decoration: underline;
+  text-underline-offset: .24em;
+}
+
+.tks-hero {
+  background: var(--tks-mint);
+  padding-block: clamp(43px, 8vw, 104px);
+}
+
+.tks-hero-copy {
+  max-width: 860px;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.tks-landing .tks-eyebrow,
+.tks-landing .tks-medium {
+  color: var(--tks-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.tks-landing .tks-eyebrow {
+  margin-bottom: 12px;
+}
+
+.tks-landing .tks-lead {
+  max-width: 610px;
+  margin: 15px auto 0;
+  font-size: clamp(18px, 2vw, 21px);
+}
+
+.tks-actions {
+  justify-content: center;
+  margin-top: 24px;
+}
+
+.tks-landing .tks-button {
+  display: inline-flex;
+  min-height: 50px;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 21px;
+  border-radius: 30px;
+  color: #fff;
+  background: var(--tks-red);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.29;
+  text-align: center;
+  text-decoration: none;
+}
+
+.tks-landing .tks-button:hover {
+  color: #fff;
+  background: var(--tks-red-hover);
+}
+
+.tks-landing .tks-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0;
+  list-style: none;
+}
+
+.tks-facts {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-facts li {
+  padding: 21px 20px;
+}
+
+.tks-facts li + li {
+  border-left: 1px solid var(--tks-line);
+}
+
+.tks-facts strong,
+.tks-facts li > span {
+  display: block;
+}
+
+.tks-facts strong {
+  margin-bottom: 3px;
+  font-size: clamp(17px, 3vw, 23px);
+  line-height: 1.2;
+}
+
+.tks-facts li > span {
+  color: var(--tks-text);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.tks-section {
+  padding-block: clamp(38px, 6vw, 78px);
+}
+
+.tks-program,
+.tks-faq,
+.tks-packages {
+  display: grid;
+  grid-template-columns: minmax(0, .76fr) minmax(0, 1.24fr);
+  align-items: start;
+  gap: clamp(24px, 5vw, 60px);
+}
+
+.tks-landing :is(.tks-section-intro,.tks-packages-copy) > p:not(.tks-eyebrow) {
+  margin-top: 12px;
+}
+
+.tks-note {
+  margin-top: 18px;
+  padding-left: 13px;
+  border-left: 3px solid var(--tks-form-border);
+}
+
+.tks-note strong {
+  display: block;
+}
+
+.tks-note p {
+  font-size: 17px;
+}
+
+.tks-landing .tks-lesson-list {
+  border-top: 1px solid var(--tks-line);
+  padding: 0;
+  list-style: none;
+}
+
+.tks-lesson {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 12px;
+  padding-block: 15px;
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-lesson-index,
+.tks-duration {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tks-lesson-index {
+  font-weight: 700;
+}
+
+.tks-duration {
+  color: var(--tks-text);
+  white-space: nowrap;
+}
+
+.tks-lesson p,
+.tks-bonus p:last-child {
+  margin-top: 5px;
+  font-size: 17px;
+}
+
+.tks-bonuses {
+  background: #f0faf7;
+  border-block: 1px solid var(--tks-line);
+}
+
+.tks-bonus-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 34px;
+  margin-top: 22px;
+}
+
+.tks-bonus {
+  min-width: 0;
+  padding-block: 17px;
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-landing .tks-medium {
+  margin-bottom: 5px;
+}
+
+.tks-questions {
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-questions details {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-questions summary {
+  position: relative;
+  min-height: 48px;
+  padding: 12px 34px 12px 0;
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+
+.tks-questions summary::-webkit-details-marker {
+  display: none;
+}
+
+.tks-questions summary::after {
+  position: absolute;
+  top: 10px;
+  right: 6px;
+  color: var(--tks-ink);
+  content: "+";
+  font: 400 22px/1.2 Roboto, Arial, sans-serif;
+}
+
+.tks-questions details[open] summary::after {
+  content: "−";
+}
+
+.tks-questions details > p {
+  padding-bottom: 12px;
+}
+
+.tks-packages {
+  align-items: center;
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-package-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 14px;
+}
+
+.tks-package {
+  padding: clamp(20px, 4vw, 35px);
+  border: 1px solid var(--tks-form-border);
+  border-radius: 25px;
+  background: var(--tks-mint);
+}
+
+.tks-package h3 {
+  font-size: clamp(23px, 3vw, 30px);
+}
+
+.tks-landing .tks-package ul {
+  margin-top: 12px;
+  padding: 0 0 0 1.13em;
+  list-style: disc outside;
+}
+
+.tks-package li + li {
+  margin-top: 4px;
+}
+
+.tks-purchase {
+  margin-top: 17px;
+  padding-top: 16px;
+  border-top: 1px solid var(--tks-form-border);
+}
+
+.tks-landing .tks-price {
+  color: var(--tks-ink);
+  font-size: clamp(27px, 4vw, 35px);
+  font-weight: 700;
+  line-height: 1.18;
+  white-space: nowrap;
+}
+
+@media (max-width: 780px) {
+  .tks-program,
+  .tks-faq,
+  .tks-packages {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 580px) {
+  .tks-shell {
+    width: calc(100% - 32px);
+  }
+
+  .tks-header-inner {
+    gap: 0 14px;
+    padding-block: 5px;
+  }
+
+  .tks-nav {
+    gap: 0 18px;
+  }
+
+  .tks-facts li {
+    padding: 13px 8px;
+  }
+
+  .tks-facts li > span {
+    font-size: 14px;
+  }
+
+  .tks-bonus-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+}
+
+@media (max-width: 360px) {
+  .tks-lesson {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .tks-duration {
+    grid-column: 2;
+  }
+}
+
+  </style>
+</head>
+<body>
+<main>
+<div class="tks-landing" lang="ru" id="tks-top">
+  <header class="tks-header">
+    <div class="tks-shell tks-header-inner">
+      <a class="tks-brand" href="#tks-top">Лёгкие ноги без боли</a>
+      <nav class="tks-nav" aria-label="Разделы программы">
+        <a href="#tks-program">Уроки</a>
+        <a href="#tks-bonuses">Бонусы</a>
+        <a href="#tks-packages">Цена</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="tks-hero" aria-labelledby="tks-heading">
+    <div class="tks-shell">
+      <div class="tks-hero-copy">
+        <p class="tks-eyebrow">Видеокурс Нины Дувановой</p>
+        <h1 id="tks-heading">Легче ходить и больше гулять</h1>
+        <p class="tks-lead">Мягкие упражнения для стоп, коленей и таза, чтобы легче было вставать утром, спускаться по лестнице и гулять с близкими.</p>
+        <div class="tks-actions">
+          <a class="tks-button" href="#tks-program">Посмотреть уроки</a>
+          <a class="tks-text-link" href="#tks-order">Оплатить сейчас</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="tks-shell">
+    <ul class="tks-facts" aria-label="Формат курса">
+      <li><strong>5 уроков</strong><span>Занимаетесь дома по видео</span></li>
+      <li><strong>14–17 минут</strong><span>Одно видео с упражнениями</span></li>
+      <li><strong>4 бонуса</strong><span>Три видео и одна аудиозапись</span></li>
+    </ul>
+
+    <section class="tks-section tks-program" id="tks-program" aria-labelledby="tks-program-heading">
+      <div class="tks-section-intro">
+        <h2 id="tks-program-heading">Как проходят занятия</h2>
+        <p>Сначала вы посмотрите, как стоите и двигаетесь. Затем разучите упражнения для стоп, коленей и таза и соедините их в одном занятии.</p>
+        <aside class="tks-note" aria-label="Порядок доступа к урокам">
+          <strong>Когда можно начать</strong>
+          <p>Первые два урока откроются сразу после оплаты. Остальные три будут открываться по одному в день.</p>
+        </aside>
+      </div>
+      <ol class="tks-lesson-list">
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">01</span>
+          <div><h3>Как ноги двигаются при ходьбе</h3><p>Перед зеркалом посмотрите, как стоят стопы и на какую ногу опираетесь сильнее.</p></div>
+          <span class="tks-duration">7 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">02</span>
+          <div><h3>Мягкие упражнения для стоп</h3><p>Разомнёте пальцы и подошву и потренируетесь чувствовать опору под ногами.</p></div>
+          <span class="tks-duration">14 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">03</span>
+          <div><h3>Упражнения для поддержки коленей</h3><p>Поработаете с мышцами бедра и голени, которые помогают колену при ходьбе.</p></div>
+          <span class="tks-duration">17 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">04</span>
+          <div><h3>Мягкие движения для таза</h3><p>Попробуете наклоны и повороты и почувствуете, как таз помогает вам шагать.</p></div>
+          <span class="tks-duration">15 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">05</span>
+          <div><h3>Готовый комплекс для ног</h3><p>Повторите знакомые движения и соедините их в одном занятии.</p></div>
+          <span class="tks-duration">17 мин</span>
+        </li>
+      </ol>
+    </section>
+  </div>
+
+  <section class="tks-bonuses" id="tks-bonuses" aria-labelledby="tks-bonuses-heading">
+    <div class="tks-shell tks-section">
+      <h2 id="tks-bonuses-heading">Четыре бонуса к урокам</h2>
+      <div class="tks-bonus-grid">
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 7 минут</p>
+          <h3>Пять частых ошибок в уходе за ногами</h3>
+          <p>Разберёте, какие привычки можно изменить, чтобы лучше заботиться о ногах.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 5 минут</p>
+          <h3>Как начать с простых движений</h3>
+          <p>Узнаете, как двигаться медленнее и делать движения поменьше, если так удобнее.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 4 минуты</p>
+          <h3>Как найти время на занятия</h3>
+          <p>Выберете удобный момент для упражнений даже когда дел много.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Аудио · 16 минут</p>
+          <h3>Как перестать откладывать занятия</h3>
+          <p>Послушаете, с чего начать, если давно хотели заниматься и всё время откладывали.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <div class="tks-shell">
+    <section class="tks-section tks-faq" aria-labelledby="tks-faq-heading">
+      <h2 id="tks-faq-heading">Частые вопросы</h2>
+      <div class="tks-questions">
+        <details><summary>Я давно не занималась. Справлюсь?</summary><p>Нина показывает упражнения на видео. Можно повторять за ней в своём темпе, ставить видео на паузу и пересматривать движения.</p></details>
+        <details><summary>Что приготовить дома?</summary><p>Устойчивый стул, зеркало, упругую подушку, две толстые книги или блоки для йоги и две нетканые салфетки. Для некоторых движений понадобится место на полу и опора о стену.</p></details>
+        <details><summary>Что делать, если пропущу день?</summary><p>Продолжите с того урока, на котором остановились. Одного занятия в день достаточно.</p></details>
+        <details><summary>Где смотреть уроки после оплаты?</summary><p>В личном кабинете GetCourse. Уроки можно открывать с телефона или компьютера.</p></details>
+      </div>
+    </section>
+
+    <section class="tks-section tks-packages" id="tks-packages" aria-labelledby="tks-packages-heading">
+      <div class="tks-packages-copy">
+        <h2 id="tks-packages-heading">Доступ к курсу</h2>
+        <p>В первом уроке Нина покажет, как понаблюдать за движениями ног. Следом можно открыть первое видео с упражнениями.</p>
+      </div>
+      <div class="tks-package-grid">
+        <article class="tks-package">
+          <h3>Лёгкие ноги без боли</h3>
+          <ul>
+            <li>Вводный урок и четыре видео с упражнениями</li>
+            <li>Три бонусных видео и одна аудиозапись</li>
+          </ul>
+          <div class="tks-purchase">
+            <p class="tks-price">1 990 ₽</p>
+            <a class="tks-button" href="#tks-order">Перейти к оформлению <span aria-hidden="true">↓</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+</div>
+  <section id="tks-order" tabindex="-1" class="tks-landing tks-preview-order" aria-labelledby="tks-preview-order-heading">
+    <div class="tks-shell">
+      <h2 id="tks-preview-order-heading">Оформление заказа</h2>
+      <p>В предпросмотре кнопка открывает действующую форму GetCourse.</p>
+      <a class="tks-button" href="https://school.gomolodost.ru/tks#tks-order" target="_blank" rel="noopener">Открыть форму заказа</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

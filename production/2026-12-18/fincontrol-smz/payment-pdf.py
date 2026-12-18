@@ -1,0 +1,235 @@
+import json
+import os
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from reportlab.lib import colors
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import KeepTogether, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+
+
+def number(value):
+    return f'{value // 100:,}'.replace(',', ' ') + f',{value % 100:02}'
+
+
+def date(value):
+    return '.'.join(reversed(value.split('-')))
+
+
+def renewal_pdf(document, body, title):
+    performer = document['performerCaption']
+    contractor = document['performerSignature'] or performer
+    def row(*values):
+        return [Paragraph(escape(value).replace('\n', '<br/>'), body) for value in values]
+
+    contract = 'авторского заказа' if document.get('contractType') == 'author' else 'возмездного оказания услуг'
+    story = [Paragraph('СОГЛАШЕНИЕ', title), Paragraph(escape(
+        f"к Договору {contract} от {date(document['contractDate'])} г. (далее Договор)"),
+        ParagraphStyle('Subtitle', parent=body, alignment=1)), Spacer(1, 15),
+        LongTable([row('г. Санкт-Петербург', f"Дата пролонгации — {date(document['renewalDate'])} г.")],
+                  colWidths=[262, 225]),
+        Spacer(1, 13), LongTable([
+            row('Заказчик', 'Исполнитель'),
+            row('Индивидуальный предприниматель\nПесочников Илья Витальевич', performer),
+        ], colWidths=[243, 244], style=[('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                                       ('GRID', (0, 0), (-1, -1), .5, colors.grey)]), Spacer(1, 17)]
+    terms = [f"Стороны пришли к соглашению о пролонгации срока действия Договора до {date(document['newEnd'])}.",
+             'Настоящее соглашение вступает в силу с момента его подписания Сторонами.',
+             'Соглашение подписывается способом, предусмотренным Разделом 5 Договора.']
+    story.extend(Paragraph(escape(f'{index}. {term}'), body) for index, term in enumerate(terms, 1))
+    story += [Spacer(1, 20), LongTable([row('ЗАКАЗЧИК:\nИП Песочников И.В.', f'ИСПОЛНИТЕЛЬ:\n{contractor}'),
+                                      row('___________________________', '___________________________')],
+                                     colWidths=[243, 244], style=[('VALIGN', (0, 0), (-1, -1), 'TOP')])]
+    SimpleDocTemplate(sys.stdout.buffer, leftMargin=48, rightMargin=48, topMargin=50,
+                      title='Соглашение о пролонгации договора').build(story)
+
+
+def main():
+    document = json.load(sys.stdin.buffer)
+    basename = 'times.ttf' if os.name == 'nt' else 'DejaVuSerif.ttf'
+    folder = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' if os.name == 'nt' else Path('/usr/share/fonts/truetype/dejavu')
+    pdfmetrics.registerFont(TTFont('Contract', os.environ.get('SMZ_PDF_FONT') or str(folder / basename)))
+    body = ParagraphStyle('Body', fontName='Contract', fontSize=10, leading=15, spaceAfter=9)
+    title = ParagraphStyle('Title', parent=body, fontSize=15, leading=20, alignment=1)
+    if document.get('kind') == 'renewal':
+        renewal_pdf(document, body, title)
+        return
+    cell = ParagraphStyle('Cell', parent=body, fontSize=9, leading=13, spaceAfter=0, splitLongWords=True)
+    count_cell = ParagraphStyle('CountCell', parent=cell, alignment=1)
+    cost_cell = ParagraphStyle('CostCell', parent=cell, alignment=2)
+    pages = []
+
+    def add(value, style=body):
+        pages.append(Paragraph(escape(value), style))
+
+    contract_date = date(document['contract']['date'])
+    start, end = date(document['start']), date(document['end'])
+    order_date = date(document.get('orderDate', document['start']))
+    act_date = date(document.get('actDate', document['end']))
+    customer, performer = document['contract']['customer'], document['requisites']['fullName']
+    performer_signature = document['performerSignature'] or performer
+    order = f"Заказ Заказчика №{document['number']} от {order_date} г."
+    flat = document.get('flatServices')
+    shared = document.get('sharedPeriod')
+    author_order = document['contract'].get('type') == 'author'
+    def amount(value):
+        return f"{value // 100:,}".replace(',', ' ') if flat and value % 100 == 0 else number(value)
+
+    order_terms = [
+        f'1. В период с {start} г. по {end} г. Исполнитель оказывает услуги, создает и передает '
+        'исключительные права на следующие Произведения:',
+        '2. Общая сумма вознаграждения Исполнителя рассчитывается исходя из стоимости единицы '
+        'услуги/произведения (согласно таблице выше), а также фактического количества оказанных '
+        'услуг, созданных и переданных произведений (включая исключительные права на них). '
+        'Итоговая сумма фиксируется в Акте приёма‑передачи оказанных услуг и произведений '
+        '(далее — Акт). НДС не предусмотрен.',
+        '3. Заказчик обязуется оплатить вознаграждение Исполнителю в течение 5 (пяти) календарных '
+        'дней с даты подписания Акта при отсутствии замечаний к его содержанию.',
+        '4. Способ передачи произведения устанавливается Сторонами дополнительно.',
+    ]
+    act_terms = [
+        f'1. Исполнитель оказал в период с {start} г. по {end} г. следующие услуги:',
+        '2. Исполнитель подтверждает передачу Заказчику исключительного права на все созданные '
+        'Произведения во исполнение Заказа Заказчика в полном объеме на весь срок защиты '
+        'исключительного права, предусмотренного ст. 1281 ГК РФ. Исполнитель заявляет об '
+        'отсутствии финансовых претензий, не предусмотренных Договором, Заказом и настоящим '
+        'Актом и иных претензий в отношении созданных произведений и оказанных услуг.',
+        '3. Общая стоимость созданных Произведений (исключительных прав на них) и оказанных услуг '
+        f"Исполнителя составляет {amount(document['total'])} рублей. НДС не предусмотрен.",
+        '4. Акт подписан Сторонами в порядке, предусмотренном разделом 5 Договора.',
+    ]
+    if author_order:
+        order_terms = [
+            '1. Перечень создаваемых произведений Исполнителем:',
+            f'2. Автор создает и передает Произведение и исключительные права на него по настоящему Заказу в период с {start} г. по {end} г.',
+            '3. Общая сумма вознаграждения Исполнителя определяется исходя из стоимости и количества созданных и переданных Произведений (и исключительных прав на них) и фиксируется в Акте приема-передачи оказанных услуг и Произведения (далее Акт). НДС не предусмотрен.',
+            '4. Вознаграждение Автора оплачивается Заказчиком в течение 7 (семи) рабочих дней со дня подписания Сторонами Акта без замечаний.',
+            '5. Способ передачи произведения устанавливается Сторонами дополнительно.',
+        ]
+        act_terms = [
+            f'1. Автор в период с {start} г. по {end} г. создал следующие Произведения и передал Заказчику исключительное право на Произведения:',
+            '2. Автор подтверждает передачу Заказчику исключительного права на все созданные Произведения во исполнение Заказа Заказчика в полном объеме на весь срок защиты исключительного права, предусмотренного ст. 1281 ГК РФ. Финансовых (не предусмотренных Договором, Заказом и Актом) и иных претензий в отношении созданных Произведений Автор не имеет.',
+            f"3. Общая стоимость созданных Произведений (исключительных прав на них) Автора составляет {amount(document['total'])} рублей. НДС не предусмотрен в связи с тем, что Автор состоит на учете в налоговой инспекции в качестве плательщика налога на профессиональный доход.",
+            '4. Автор не позднее следующего рабочего дня за днем получения вознаграждения обязуется зафиксировать вознаграждение в приложении «Мой налог» и направить чек об оплате Заказчику.',
+            '5. Акт подписан Сторонами в порядке, предусмотренном разделом Договора “Соглашение об электронном взаимодействии”.',
+        ]
+    def table(rows, widths, act=False):
+        styles = [cell, cell, count_cell, cost_cell] if act else [cell] * len(widths)
+        pages.append(LongTable([[Paragraph(escape(value).replace('\n', '<br/>'), style)
+                                 for value, style in zip(row, styles)] for row in rows],
+                               colWidths=widths, repeatRows=1, splitInRow=1, style=[
+                                   ('GRID', (0, 0), (-1, -1), .4, colors.grey),
+                                   ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#eeeeee')),
+                                   ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                               ]))
+        pages.append(Spacer(1, 8))
+
+    service_entries, work_entries = [], []
+    if flat:
+        for service in document['services']:
+            period = f"{date(service['start'])} — {date(service['end'])}"
+            components = service.get('components') or [service]
+            for component in components:
+                entries = work_entries if component.get('kind') == 'work' else service_entries
+                entry_title = component['title']
+                if component.get('careDetails'):
+                    entry_title += '\n' + '\n'.join('• ' + item for item in component['careDetails'])
+                entries.append({**component, 'title': entry_title, 'period': period})
+                for material in component.get('careMaterials', []):
+                    work_entries.append({'title': material, 'period': period, 'amount': 0, 'includedInBundle': True,
+                                         'billing': {'label': '1 произведение', 'quantity': '1'}})
+
+    act_columns = ['Цена за единицу, руб.', 'Количество', 'Стоимость, руб.']
+    act_widths = [220, 125, 65, 85]
+
+    def flat_table(entries, title_label, period_label, act):
+        show_period = not act and not (shared or author_order)
+        headings = [title_label] + ([period_label] if show_period else [])
+        widths = [355, 140] if not show_period else [245, 140, 110]
+        if act:
+            headings += act_columns
+            widths = act_widths
+        else:
+            headings.append('Расценка, руб.')
+        rows = []
+        for entry in entries:
+            row = [entry['title']] + ([entry['period']] if show_period else [])
+            billing = entry['billing']
+            label = billing['label']
+            rate = (f"{amount(billing['price'])} руб. за {label}" if not entry.get('includedInBundle')
+                    else f'{label} в составе общей суммы')
+            total = 'В составе общей суммы' if entry.get('includedInBundle') else amount(entry['amount'])
+            if act:
+                row += [rate, str(billing['quantity']), total]
+            else:
+                row.append(rate)
+            rows.append(row)
+        table([headings] + (rows or [['—'] * len(headings)]), widths, act)
+
+    for act in (False, True):
+        if act:
+            pages.append(PageBreak())
+        services_only = not work_entries
+        act_name = 'оказанных услуг' if services_only else 'оказанных услуг и Произведения'
+        act_title = (f"АКТ ПРИЕМА-ПЕРЕДАЧИ ОКАЗАННЫХ УСЛУГ №{document['number']} от {act_date} г." if services_only
+                     else f"АКТ приема-передачи №{document['number']} {act_name} от {act_date} г.")
+        if author_order:
+            act_title = f"АКТ приема-передачи Произведения №{document['number']} от {act_date} г."
+        add(act_title if act else order, title)
+        if act:
+            add(f'к Заказу №{document["number"]} от {order_date} г.')
+        if not act or not author_order:
+            contract_label = 'авторского заказа' if author_order else 'возмездного оказания услуг'
+            add(f'к Договору {contract_label} от {contract_date} г.')
+        add(f'Заказчик: {customer}')
+        performer_label = 'Автор' if author_order else 'Исполнитель'
+        add(f'{performer_label}: {performer}')
+        terms = act_terms if act else order_terms
+        add(terms[0])
+        if flat:
+            if service_entries:
+                flat_table(service_entries, 'Наименование услуги', 'Период оказания услуги', act)
+            if work_entries:
+                flat_table(work_entries, 'Наименование Произведения', 'Период создания', act)
+        else:
+            headings = ['Наименование услуги', 'Единица', 'Цена за ед., ₽']
+            widths = [325, 65, 105]
+            if act:
+                headings = ['Наименование услуги'] + act_columns
+                widths = act_widths
+            rows = [headings]
+            for service in document['services']:
+                billing = service['billing']
+                if act:
+                    row = [service['title'], f"{number(billing['price'])} руб. за {billing['label']}",
+                           str(billing['quantity']), number(service['amount'])]
+                else:
+                    row = [service['title'], billing['label'], f"{number(billing['price'])} руб. за {billing['label']}"]
+                rows.append(row)
+            table(rows,widths,act)
+        for term in terms[1:]:
+            add(term)
+        pages.append(KeepTogether([
+            Paragraph(escape(f'Заказчик ____________________  {customer}'), body),
+            Spacer(1, 8),
+            Paragraph(escape(f'{performer_label} ____________________  {performer_signature}'), body),
+        ]))
+    def mark_test_page(canvas, page):
+        if document.get('testRun'):
+            canvas.saveState()
+            canvas.setFont('Contract', 9)
+            canvas.setFillColor(colors.HexColor('#8b3d00'))
+            canvas.drawCentredString(page.pagesize[0] / 2, page.pagesize[1] - 32,
+                                     'ТЕСТОВЫЙ ДОКУМЕНТ')
+            canvas.restoreState()
+
+    SimpleDocTemplate(sys.stdout.buffer, pagesize=(595.28, 841.89), leftMargin=44,
+                      rightMargin=44, topMargin=50, bottomMargin=50, title=document.get('fileName', order).removesuffix('.pdf')).build(
+                          pages, onFirstPage=mark_test_page, onLaterPages=mark_test_page)
+
+
+if __name__ == '__main__':
+    main()

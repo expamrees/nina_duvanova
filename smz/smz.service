@@ -1,0 +1,20 @@
+
+[Unit]
+Description=SMZ contractor portal
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=smz
+WorkingDirectory=/opt/smz
+EnvironmentFile=/etc/smz/runtime.env
+Environment=SMZ_DATA_DIR=/var/lib/smz
+ExecStart=/usr/bin/node /opt/smz/server.mjs
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

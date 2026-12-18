@@ -1,0 +1,162 @@
+for (const details of document.querySelectorAll('[data-service-components]')) {
+  const list = details.querySelector('[data-component-list]');
+  const template = details.querySelector('template');
+  const add = details.querySelector('[data-add-component]');
+
+  const limit = Number(details.dataset.positionLimit);
+  const update = () => { add.disabled = list.children.length >= limit; };
+  add.addEventListener('click', () => {
+    if (add.disabled) return;
+    list.append(template.content.cloneNode(true));
+    list.lastElementChild.querySelector('input').focus();
+    update();
+  });
+  list.addEventListener('click', event => {
+    if (!event.target.matches('[data-remove-component]')) return;
+    event.target.closest('[data-service-component]').remove();
+    update();
+  });
+  update();
+}
+
+const rubles = new Intl.NumberFormat('ru-RU', {style:'currency', currency:'RUB', maximumFractionDigits:0});
+const rubleNumber = new Intl.NumberFormat('ru-RU');
+for (const breakdown of document.querySelectorAll('[data-payment-breakdown]')) {
+  const form = breakdown.closest('form');
+  const target = Number(breakdown.dataset.paymentBreakdown);
+  const totalField = breakdown.querySelector('[data-breakdown-total]');
+  const status = breakdown.querySelector('[data-breakdown-status]');
+  const submit = form.querySelector('button:not([type="button"])');
+  const verified = form.elements.verified;
+  const limit = Number(breakdown.dataset.positionLimit);
+  const update = () => {
+    let total = 0;
+    const rows = [...breakdown.querySelectorAll('[data-service-component]')];
+    let firstError = rows.length > limit ? 'В чеке максимум '+limit+' позиций. Уберите лишние строки.' : '';
+    for (const [index,row] of rows.entries()) {
+      const title = row.querySelector('[name="lineTitle"]').value.trim();
+      const quantityField = row.querySelector('[name="lineQuantity"]');
+      const priceField = row.querySelector('[name="lineRate"]');
+      const quantity = quantityField.valueAsNumber;
+      const price = priceField.valueAsNumber;
+      const unit = row.querySelector('[name="lineUnit"]').value.trim().replace(/^за\s+/iu, '');
+      const billingUnit = /^\d+(?:[.,]\d+)?\s+\S/u.test(unit) ? unit : '1 '+unit;
+      const amount = quantity * price;
+      const validQuantity = Number.isInteger(quantity) && quantity > 0 && quantityField.validity.valid;
+      const validPrice = Number.isInteger(price) && price > 0 && price%10===0 && priceField.validity.valid;
+      const validAmount = validQuantity && validPrice && Number.isSafeInteger(amount) && amount <= 10000000000;
+      const started = title || unit || quantityField.value || priceField.value || quantityField.validity.badInput || priceField.validity.badInput;
+      let message = '';
+      if (started) {
+        if (!title) message = 'Укажите наименование.';
+        else if (!unit) message = 'Укажите единицу расчёта.';
+        else if (!validQuantity) message = 'Введите целое количество от 1 до 9 999 999.';
+        else if (!validPrice) message = 'Укажите цену за единицу, кратную 10 ₽, например 550 ₽.';
+        else if (!validAmount) message = 'Стоимость строки слишком большая. Проверьте количество и цену.';
+      }
+      const error = row.querySelector('[data-line-error]');
+      error.hidden = !message;
+      error.textContent = message;
+      if (message && !firstError) firstError = 'Строка '+(index+1)+'. '+message;
+      row.querySelector('[data-line-total]').textContent = unit && validAmount
+        ? rubleNumber.format(price)+' руб. за '+billingUnit+' · Количество '+rubleNumber.format(quantity)+' · Итого '+rubleNumber.format(amount)+' руб.' : '';
+      if (validAmount) total += amount;
+    }
+    const difference = target-total;
+    const message = firstError || (!total ? 'Добавьте хотя бы одну позицию с ценой и количеством.' :
+      difference > 0 ? 'Не хватает '+rubles.format(difference)+'. Проверьте цены и количество.' :
+      difference < 0 ? 'На '+rubles.format(-difference)+' больше суммы к выплате. Проверьте цены и количество.' :
+      verified.checked ? 'Сумма совпадает. Можно подтвердить детализацию.' : 'Сумма совпадает. Поставьте галочку, что сверили работы.');
+    totalField.textContent = rubles.format(total);
+    if (status.textContent !== message) status.textContent = message;
+    breakdown.dataset.balanced = String(!firstError && difference === 0 && total > 0);
+    submit.disabled = Boolean(firstError || difference || !total || !verified.checked);
+  };
+  form.addEventListener('input',update);
+  breakdown.addEventListener('click',update);
+  update();
+}
+for (const pricing of document.querySelectorAll('[data-payment-pricing]')) {
+  const toggle = pricing.querySelector('[name="perUnit"]');
+  const fixed = pricing.querySelector('[data-fixed-price]');
+  const measured = pricing.querySelector('[data-unit-price]');
+  const amount = fixed.querySelector('input');
+  const unitInputs = measured.querySelectorAll('input');
+  const price = measured.querySelector('[name="price"]');
+  const quantity = measured.querySelector('[name="quantity"]');
+  const output = measured.querySelector('[data-calculated-price]');
+  const projected = pricing.querySelector('[data-projected-total]');
+  const prior = Number(pricing.dataset.priorTotal);
+
+  const update = () => {
+    const perUnit = toggle.checked;
+    fixed.hidden = perUnit;
+    amount.disabled = perUnit;
+    amount.required = !perUnit;
+    measured.hidden = !perUnit;
+    for (const input of unitInputs) {
+      input.disabled = !perUnit;
+      input.required = perUnit;
+    }
+    const total = price.valueAsNumber * quantity.valueAsNumber;
+    const measuredValid = Number.isSafeInteger(total) && total > 0 && price.validity.valid && quantity.validity.valid;
+    output.textContent = measuredValid ? 'Сумма позиции '+rubles.format(total) : '';
+    const value = perUnit ? (measuredValid ? total : 0) : (amount.validity.valid && amount.valueAsNumber > 0 ? amount.valueAsNumber : 0);
+    projected.textContent = 'Общий итог '+rubles.format(prior+value);
+  };
+  pricing.addEventListener('input', update);
+  update();
+}
+for (const period of document.querySelectorAll('[data-work-period]')) {
+  const form = period.closest('form');
+  const {start,end} = form.elements;
+  const min = Number(period.dataset.minDays);
+  const max = Number(period.dataset.maxDays);
+  const feedback = period.querySelector('[data-period-feedback]');
+  const suggestion = form.querySelector('[data-period-start]');
+  function update(showMissing=false, suggested=false) {
+    const days = (end.valueAsNumber-start.valueAsNumber)/86400000+1;
+    let field = end;
+    let message = '';
+    if (!start.value) { field = start; if (showMissing) message = 'Укажите дату начала работ.'; }
+    else if (!end.value) { if (showMissing) message = 'Укажите дату окончания работ.'; }
+    else if (start.validity.rangeUnderflow || start.validity.rangeOverflow) { field=start; message='Дата начала выходит за срок договора. Исправьте её.'; }
+    else if (end.validity.rangeUnderflow || end.validity.rangeOverflow) message='Дата окончания выходит за срок договора. Исправьте её.';
+    else if (days < 1) message='Окончание раньше начала работ. Исправьте одну из дат.';
+    else if (days < min) message='Сейчас '+days+' дн. Нужно минимум '+min+' календарных дня. Измените начало или окончание.';
+    else if (days > max) message='Сейчас '+days+' дн. Максимум '+max+' календарных дней. Сократите период.';
+    start.setCustomValidity(field===start ? message : '');
+    end.setCustomValidity(field===end ? message : '');
+    feedback.dataset.invalid = String(Boolean(message));
+    feedback.textContent = message || (suggested ? 'Сверьте предложенные даты с фактическим периодом работ и сохраните.' :
+      Number.isFinite(days) ? 'Продолжительность '+days+' дн.' : '');
+  }
+  period.addEventListener('input', () => update());
+  period.addEventListener('invalid', () => update(true), true);
+  suggestion?.addEventListener('click', () => {
+    start.value = suggestion.dataset.periodStart;
+    end.value = suggestion.dataset.periodEnd;
+    update(false,true);
+  });
+  update();
+}
+
+for (const dates of document.querySelectorAll('[data-payout-document-dates]')) {
+  const form = dates.closest('form');
+  const {orderDate,actDate}=form.elements;
+  const status=dates.querySelector('[data-document-date-status]');
+  const submit=form.querySelector('[data-document-submit]');
+  function update() {
+    let text='';
+    if(!orderDate.value) text='Укажите дату заказа.';
+    else if(!actDate.value) text='Укажите дату приёмки работ.';
+    else if(actDate.validity.rangeUnderflow) text='Дата приёмки должна быть не раньше окончания работ.';
+    else if(actDate.validity.rangeOverflow) text='Укажите дату приёмки не позже сегодняшнего дня.';
+    else if(orderDate.value>actDate.value) text='Дата заказа должна быть не позже даты приёмки.';
+    status.textContent=text;
+    submit.disabled=Boolean(text);
+  }
+  dates.addEventListener('input',update);
+  dates.addEventListener('change',update);
+  update();
+}
