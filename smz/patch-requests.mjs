@@ -4,8 +4,8 @@ import {pathToFileURL} from 'node:url';
 
 export const requestsSourceHash='f9cd09c26fbcd3bdd187d0421917422330e929d74802168c997212a328f0a4da';
 
-export function patchRequests(bytes) {
-  if(createHash('sha256').update(bytes).digest('hex')!==requestsSourceHash) {
+export function patchRequests(bytes,expectedSourceHash=requestsSourceHash) {
+  if(createHash('sha256').update(bytes).digest('hex')!==expectedSourceHash) {
     throw new Error('Рабочая версия заявок изменилась после проверки');
   }
   let source=bytes.toString('utf8');

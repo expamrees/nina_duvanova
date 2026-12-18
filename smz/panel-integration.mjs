@@ -13,7 +13,8 @@ const directory=mkdtempSync(join(tmpdir(),'panel-integration-'));
 const requestDir=join(directory,'requests');
 mkdirSync(requestDir);
 const source=process.argv[2]||new URL('../tech-requests/fixtures/legacy-server.mjs',import.meta.url);
-writeFileSync(join(requestDir,'server.mjs'),patchRequests(readFileSync(source)));
+const publicFixtureHash='a9e838a09d8d17f383fe581ebd07e6203f238b43a11acd696ceab664bf32c0af';
+writeFileSync(join(requestDir,'server.mjs'),patchRequests(readFileSync(source),process.argv[2]?undefined:publicFixtureHash));
 const secret='fixture-secret-for-panel-requests-integration-test';
 writeFileSync(join(requestDir,'panel-requests.local.json'),JSON.stringify({secret}));
 const env={...process.env,SMZ_DATA_DIR:join(directory,'panel-data'),SMZ_HANDLER_ONLY:'1',SMZ_LOCAL:'1',
