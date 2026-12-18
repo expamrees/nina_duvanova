@@ -10,6 +10,7 @@ let groupFilter = '';
 let sourceFilter = '';
 let toastTimer;
 let loadSequence = 0;
+const pendingVkTests = new Map();
 
 const sections = new Set(['campaigns', 'groups', 'people', 'channels']);
 const campaignStatuses = {
@@ -64,6 +65,7 @@ async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
+  if (response.status === 401) location.assign('/login');
   const content = await response.json();
   if (!response.ok) throw new Error(content.error || 'Запрос не выполнен');
   return content;
@@ -76,14 +78,16 @@ function activeChannel() {
 
 async function refresh(id, redraw = true) {
   const sequence = ++loadSequence;
-  const current = id || activeChannel()?.id || sessionStorage.getItem('fedor-channel') || '1';
+  const current = id || activeChannel()?.id || sessionStorage.getItem('fedor-channel') || '';
   const updated = await api(`/api/state?channel=${encodeURIComponent(current)}`);
   if (sequence !== loadSequence) return;
   state = updated;
   const channelId = activeChannel()?.id;
   if (channelId) sessionStorage.setItem('fedor-channel', channelId);
   channelPicker.innerHTML = state.channels.map(item => option(item.id, item.name, channelId)).join('');
-  document.querySelector('#inbox-link').href = inboxUrl();
+  const inbox = document.querySelector('#inbox-link');
+  inbox.href = inboxUrl();
+  inbox.hidden = state.web;
   if (redraw) render();
 }
 
@@ -153,7 +157,8 @@ function renderCampaigns() {
     <td>${['draft', 'scheduled'].includes(item.status) ? '—' : fmtNumber.format(item.stats?.sent || 0)}</td>
     <td><div class="row-actions">${button('open-campaign', ['draft', 'scheduled'].includes(item.status) ? 'Открыть' : 'Отчёт', 'ghost', item.id)}</div></td>
   </tr>`);
-  return `${heading('Рассылки', 'Сообщения, аудитории и расписание выбранного сообщества.', button('new-campaign', '+ Новая рассылка', 'primary'))}
+  const vkTest = state.vkTestAvailable ? button('vk-test', 'Тест в VK', 'secondary') : '';
+  return `${heading('Рассылки', 'Сообщения, аудитории и расписание выбранного сообщества.', vkTest + button('new-campaign', '+ Новая рассылка', 'primary'))}
     <section class="summary-grid" aria-label="Сводка">
       ${summary('✉', campaigns.length, 'Рассылки', 'Все кампании сообщества')}
       ${summary('◷', campaigns.filter(item => ['scheduled', 'running'].includes(item.status)).length, 'В плане', 'Запланированы и отправляются')}
@@ -167,7 +172,7 @@ function renderCampaigns() {
         </select></label></div>
       <div id="listing">${table(['Кампания', 'Статус', 'Запуск · МСК', 'Отправлено', ''], rows, 'Рассылок по выбранным условиям нет.')}</div>
     </section>
-    <p class="notice">Тестовые подписки и сообщения сохраняются в этом прототипе. Отправки можно посмотреть в разделе «Тестовые диалоги».</p>`;
+    ${state.web ? '' : '<p class="notice">Демо-отправки можно посмотреть в разделе «Тестовые диалоги».</p>'}`;
 }
 
 function renderGroups() {
@@ -252,7 +257,7 @@ function renderChannels() {
   const rows = state.channels.map(item => `<tr>
     <td><strong>${h(item.name)}</strong><div class="muted">ВКонтакте</div></td>
     <td>${h(item.vkId)}</td>
-    <td>${item.id === activeChannel()?.id ? badge('Текущий', 'active') : badge('Демо', 'draft')}</td>
+    <td>${item.vkConnected ? badge('Подключено', 'active') : badge(state.web ? 'Не подключено' : 'Демо', 'draft')}</td>
     <td>${button('select-channel', 'Открыть', 'ghost', item.id)}</td>
   </tr>`);
   return `${heading('Каналы', 'Каждое сообщество имеет свою базу подписчиков и историю отправок.', button('new-channel', '+ Добавить сообщество', 'primary'))}
@@ -266,7 +271,7 @@ function render() {
     if (link.hash === `#${view}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (state) workspace.innerHTML = renderers[view]();
+  if (state) workspace.innerHTML = renderers[activeChannel() ? view : 'channels']();
 }
 
 function showDialog(title, content, footer = '', form = '') {
@@ -468,6 +473,16 @@ function showChannel() {
     ${field('Числовой ID сообщества ВК', input('vkId', '', 'required inputmode="numeric" pattern="[0-9]+" placeholder="123456789"'))}
     <p class="notice">Сообщество добавится в локальном режиме. Для тестовых отправок ключ не нужен.</p>`,
   `${button('close', 'Отмена', 'ghost')}<button class="btn primary" type="submit">Добавить сообщество</button>`, 'channel');
+}
+
+function showVkTest() {
+  const channel = activeChannel();
+  const pending = pendingVkTests.get(channel.id);
+  showDialog('Тест в VK',
+    `<p>Отправитель: <strong>${h(channel.name)}</strong></p><p class="muted">Одно сообщение в личный диалог настроенного тестового профиля.</p>
+    <input type="hidden" name="channel" value="${h(channel.id)}">
+    ${field('Сообщение', textarea('message', pending?.message, 'required maxlength="3000" rows="5" autofocus'))}`,
+    `${button('close', 'Отмена', 'ghost')}<button type="submit" class="btn primary">Отправить в VK</button>`, 'vk-test');
 }
 
 const variables = [
@@ -701,6 +716,19 @@ async function saveCampaign(form, { validating = true } = {}) {
 }
 
 const submitters = {
+  async 'vk-test'(form) {
+    const channel = form.elements.channel.value;
+    const message = form.elements.message.value.trim();
+    if (!message) throw new Error('Введите текст сообщения.');
+    const existing = pendingVkTests.get(channel);
+    const requestId = existing?.message === message ? existing.requestId : crypto.randomUUID();
+    const pending = { channel, message, requestId };
+    pendingVkTests.set(channel, pending);
+    const { messageId } = await api('/api/vk/test-send', pending);
+    if (pendingVkTests.get(channel) === pending) pendingVkTests.delete(channel);
+    if (form.isConnected) dialog.close();
+    notify(`ВКонтакте принял тестовое сообщение. ID ${messageId}.`);
+  },
   import: async form => {
     const report = form.querySelector('[data-import-report]');
     report.replaceChildren();
@@ -773,6 +801,7 @@ const submitters = {
 };
 
 const actions = {
+  'vk-test': () => showVkTest(),
   close: () => dialog.close(),
   'new-campaign': () => showCampaign(),
   'open-campaign': id => showCampaign(findItem('campaigns', id)),

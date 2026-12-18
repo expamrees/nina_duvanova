@@ -1,0 +1,28 @@
+name: dyadya-fedor-vk
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      VK_PUBLIC_ORIGIN: "${VK_PUBLIC_ORIGIN:?VK_PUBLIC_ORIGIN}"
+      VK_APP_ID: "${VK_APP_ID:?VK_APP_ID}"
+      VK_APP_SECRET: "${VK_APP_SECRET:?VK_APP_SECRET}"
+      VK_GROUP_TOKENS: "${VK_GROUP_TOKENS:?VK_GROUP_TOKENS}"
+      VK_API_VERSION: "${VK_API_VERSION:?VK_API_VERSION}"
+      VK_TEST_RECIPIENT_ID: "${VK_TEST_RECIPIENT_ID:-}"
+      ADMIN_WEB: "1"
+    ports:
+      - "127.0.0.1:3197:3197"
+      - "127.0.0.1:3198:3196"
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3196/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  data:
