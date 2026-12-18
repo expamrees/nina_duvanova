@@ -78,14 +78,16 @@ function activeChannel() {
 
 async function refresh(id, redraw = true) {
   const sequence = ++loadSequence;
-  const current = id || activeChannel()?.id || sessionStorage.getItem('fedor-channel') || '1';
+  const current = id || activeChannel()?.id || sessionStorage.getItem('fedor-channel') || '';
   const updated = await api(`/api/state?channel=${encodeURIComponent(current)}`);
   if (sequence !== loadSequence) return;
   state = updated;
   const channelId = activeChannel()?.id;
   if (channelId) sessionStorage.setItem('fedor-channel', channelId);
   channelPicker.innerHTML = state.channels.map(item => option(item.id, item.name, channelId)).join('');
-  document.querySelector('#inbox-link').href = inboxUrl();
+  const inbox = document.querySelector('#inbox-link');
+  inbox.href = inboxUrl();
+  inbox.hidden = state.web;
   if (redraw) render();
 }
 
@@ -170,7 +172,7 @@ function renderCampaigns() {
         </select></label></div>
       <div id="listing">${table(['Кампания', 'Статус', 'Запуск · МСК', 'Отправлено', ''], rows, 'Рассылок по выбранным условиям нет.')}</div>
     </section>
-    <p class="notice">Тестовые подписки и сообщения сохраняются в этом прототипе. Отправки можно посмотреть в разделе «Тестовые диалоги».</p>`;
+    ${state.web ? '' : '<p class="notice">Демо-отправки можно посмотреть в разделе «Тестовые диалоги».</p>'}`;
 }
 
 function renderGroups() {
@@ -255,7 +257,7 @@ function renderChannels() {
   const rows = state.channels.map(item => `<tr>
     <td><strong>${h(item.name)}</strong><div class="muted">ВКонтакте</div></td>
     <td>${h(item.vkId)}</td>
-    <td>${item.id === activeChannel()?.id ? badge('Текущий', 'active') : badge('Демо', 'draft')}</td>
+    <td>${item.vkConnected ? badge('Подключено', 'active') : badge(state.web ? 'Не подключено' : 'Демо', 'draft')}</td>
     <td>${button('select-channel', 'Открыть', 'ghost', item.id)}</td>
   </tr>`);
   return `${heading('Каналы', 'Каждое сообщество имеет свою базу подписчиков и историю отправок.', button('new-channel', '+ Добавить сообщество', 'primary'))}
@@ -269,7 +271,7 @@ function render() {
     if (link.hash === `#${view}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (state) workspace.innerHTML = renderers[view]();
+  if (state) workspace.innerHTML = renderers[activeChannel() ? view : 'channels']();
 }
 
 function showDialog(title, content, footer = '', form = '') {

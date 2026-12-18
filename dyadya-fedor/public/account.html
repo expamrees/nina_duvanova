@@ -15,12 +15,22 @@
     <h1 id="title">Вход в кабинет</h1>
     <p id="status" class="muted" role="status" aria-live="polite"></p>
     <form id="credentials" hidden>
-      <label>Логин<input name="login" autocomplete="username" value="admin" required maxlength="60"></label>
+      <label>Логин или email<input name="login" autocomplete="username" required maxlength="254"></label>
       <label><span id="password-label">Пароль</span><input name="password" type="password" autocomplete="current-password" required maxlength="512"></label>
       <label id="next-password" hidden>Новый пароль<input name="nextPassword" type="password" autocomplete="new-password" minlength="12" maxlength="512" disabled></label>
       <button id="submit" class="btn primary" type="submit">Войти</button>
     </form>
     <button id="logout" class="btn secondary" type="button" hidden>Выйти из кабинета</button>
+    <section id="accounts" class="account-users" aria-labelledby="accounts-title" hidden>
+      <h2 id="accounts-title">Пользователи кабинета</h2>
+      <ul id="user-list" hidden></ul>
+      <form id="add-user">
+        <label>Email<input name="email" type="email" autocomplete="off" required maxlength="254"></label>
+        <label>Пароль для входа<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="512"></label>
+        <button class="btn primary" type="submit">Добавить пользователя</button>
+      </form>
+      <p id="user-status" class="muted" role="status" aria-live="polite"></p>
+    </section>
   </main>
 </body>
 </html>

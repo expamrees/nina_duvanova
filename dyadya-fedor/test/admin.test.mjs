@@ -84,7 +84,25 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
     const [setCookie] = signedIn.headers['set-cookie'];
     assert.match(setCookie, /Secure; HttpOnly; SameSite=Strict/);
     const cookie = setCookie.split(';')[0];
-    assert.equal((await http('/api/state', { cookie })).status, 200);
+    const empty = await http('/api/state', { cookie });
+    assert.equal(empty.status, 200);
+    assert.deepEqual(JSON.parse(empty.data).channels, []);
+    const member = { email: 'Operator@Example.TEST', password: 'operator-example-password' };
+    assert.equal((await http('/api/auth/users', { body: member })).status, 401);
+    const createdUser = await http('/api/auth/users', { cookie, body: member });
+    assert.equal(createdUser.status, 201);
+    assert.equal(JSON.parse(createdUser.data).email, 'operator@example.test');
+    assert.equal((await http('/api/auth/users', { cookie, body: { ...member, email: 'operator@example.test' } })).status, 409);
+    const operator = await http('/api/auth/login', { body: { login: member.email, password: member.password } });
+    assert.equal(operator.status, 200);
+    const operatorCookie = operator.headers['set-cookie'][0].split(';')[0];
+    assert.equal((await http('/api/state', { cookie: operatorCookie })).status, 200);
+    assert.equal((await http('/api/auth/users', { cookie: operatorCookie })).status, 403);
+    assert.equal((await http('/api/auth/users', { cookie: operatorCookie, body: member })).status, 403);
+    assert.equal((await http('/api/auth/password', { cookie: operatorCookie, body: {
+      login: 'admin', password: member.password, nextPassword: 'new-operator-password',
+    } })).status, 200);
+    assert.equal((await http('/api/state', { cookie: operatorCookie })).status, 401);
     assert.equal((await http('/api/channels', { cookie, body: {}, requestOrigin: 'https://other.example.test' })).status, 403);
     for (const vkId of ['200', '300', '400', '500']) {
       const created = await http('/api/channels', { cookie, body: { vkId, name: `Group ${vkId}` } });
@@ -92,6 +110,8 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
       const { id: channel } = JSON.parse(created.data);
       const state = await http(`/api/state?channel=${channel}`, { cookie });
       assert.equal(JSON.parse(state.data).vkTestAvailable, true);
+      assert.equal(JSON.parse(state.data).channel.vkConnected, true);
+      assert.equal((await http('/api/state?channel=removed-channel', { cookie })).status, 200);
       const body = { channel, message: `Test ${vkId}`, requestId: randomUUID(), recipient: '999' };
       assert.equal((await http('/api/vk/test-send', { body })).status, 401);
       const sent = await http('/api/vk/test-send', { cookie, body });

@@ -21,4 +21,7 @@
 .account-card label { display: grid; gap: 6px; }
 .account-card input { width: 100%; }
 .account-card #logout { margin-top: 20px; }
+.account-users { margin-top: 26px; padding-top: 22px; border-top: 1px solid #dedfd6; }
+.account-users h2 { font-size: 1.15rem; margin: 0 0 12px; }
+.account-users ul { padding-inline-start: 22px; overflow-wrap: anywhere; }
 .account-card [hidden] { display: none; }

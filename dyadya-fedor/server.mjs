@@ -31,11 +31,14 @@ const testDelivery = webAdmin && pilotConfig.testRecipient ? (() => {
 })() : null;
 const load = storage.prepare('SELECT json FROM state WHERE id = 1');
 const save = storage.prepare('INSERT INTO state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json');
-if (!load.get()) save.run(JSON.stringify(seed()));
+if (!load.get()) {
+  const initial = webAdmin ? { channels: [], groups: [], people: [], campaigns: [], templates: [], messages: [], links: [] } : seed();
+  save.run(JSON.stringify(initial));
+}
 const read = () => JSON.parse(load.get().json);
 const write = db => save.run(JSON.stringify(db));
 
-const getChannel = (db, channel) => byId(db.channels, channel || '1', 'Сообщество не найдено.');
+const getChannel = (db, channel) => byId(db.channels, channel || db.channels[0]?.id, 'Сообщество не найдено.');
 const getPerson = (db, channel, personId) => byId(db.people.filter(person => person.channel === channel), personId, 'Аккаунт не найден в этом сообществе.');
 const groupBySlug = (db, slug) => db.groups.find(group => group.slug === slug && group.published && group.visibility !== 'internal') ?? fail('Подписная страница не опубликована или не найдена.', 404);
 const channelPeople = (db, channel) => db.people.filter(person => person.channel === channel);
@@ -87,13 +90,16 @@ function readApi(db, path, query) {
     };
   }
   if (path === '/api/state') {
-    const channel = getChannel(db, query.get('channel'));
+    const channels = db.channels.map(item => ({ ...item, vkConnected: Boolean(pilotConfig?.groups.has(item.vkId)) }));
+    const channel = channels.find(item => item.id === query.get('channel')) || channels[0] || null;
+    const web = Boolean(webAdmin);
+    if (!channel) return { channels, channel, web, vkTestAvailable: false, groups: [], people: [], campaigns: [], templates: [] };
     const people = channelPeople(db, channel.id);
     const groupIndex = new Map(db.groups.map(group => [group.id, group]));
     const counts = new Map();
     for (const person of people) for (const membership of activeGroups(person)) counts.set(membership.id, (counts.get(membership.id) || 0) + 1);
     return {
-      channels: db.channels, channel, vkTestAvailable: Boolean(testDelivery && pilotConfig.groups.has(channel.vkId)),
+      channels, channel, web, vkTestAvailable: Boolean(testDelivery && channel.vkConnected),
       groups: db.groups.filter(group => group.channel === channel.id).map(group => ({
         ...group, count: counts.get(group.id) || 0,
       })),
@@ -483,9 +489,9 @@ async function cabinet(request, response, address, local) {
   if (webAdmin) {
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'no-referrer');
-    const authenticated = local || webAdmin.session(request);
+    const login = local ? 'admin' : webAdmin.session(request)?.login;
     if (path === '/api/auth/status' && request.method === 'GET') {
-      return responseJson(response, { configured: webAdmin.configured(), local, authenticated: Boolean(authenticated) });
+      return responseJson(response, { configured: webAdmin.configured(), local, authenticated: Boolean(login), login: login || '' });
     }
     if (request.method === 'POST' && (!local || path.startsWith('/api/auth/')) && request.headers.origin !== origin) {
       fail('Не удалось подтвердить адрес кабинета.', 403);
@@ -494,7 +500,7 @@ async function cabinet(request, response, address, local) {
       webAdmin.login(await jsonBody(request, 4096), response);
       return responseJson(response, { ok: true });
     }
-    if (!authenticated) {
+    if (!login) {
       if (request.method === 'GET' && ['/login', '/styles.css', '/account.css', '/account.js'].includes(path)) return servePage(path, response);
       if (request.method === 'GET' && !path.startsWith('/api/')) {
         response.writeHead(303, { Location: '/login', 'Cache-Control': 'no-store' });
@@ -502,8 +508,14 @@ async function cabinet(request, response, address, local) {
       }
       fail('Войдите в кабинет.', 401);
     }
+    if (path === '/api/auth/users') {
+      if (login !== 'admin') fail('Пользователей добавляет администратор.', 403);
+      if (request.method === 'GET') return responseJson(response, webAdmin.users());
+      if (request.method === 'POST') return responseJson(response, webAdmin.createUser(await jsonBody(request, 4096)), 201);
+      fail('Метод запроса не поддерживается.', 405);
+    }
     if (path === '/api/auth/password' && request.method === 'POST') {
-      webAdmin.change(await jsonBody(request, 4096), request, response, local);
+      webAdmin.change(await jsonBody(request, 4096), login, response, local);
       return responseJson(response, { ok: true });
     }
     if (path === '/api/auth/logout' && request.method === 'POST' && !local) {
@@ -540,7 +552,7 @@ const server = createServer(async (request, response) => {
     const host = request.headers.host || '';
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) fail('Откройте приложение через локальный адрес.', 403);
     const address = new URL(request.url, `http://${host}`);
-    if (request.method === 'GET' && address.pathname === '/health') return responseJson(response, { ok: true, mode: 'local-demo' });
+    if (request.method === 'GET' && address.pathname === '/health') return responseJson(response, { ok: true, mode: webAdmin ? 'web-cabinet' : 'local-demo' });
     return await cabinet(request, response, address, true);
   } catch (error) {
     if (!error.status) console.error(error);
