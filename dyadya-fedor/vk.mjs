@@ -15,8 +15,10 @@ export function vkConfig(env) {
   if (!groups.size || [...groups].some(([id, token]) => !numericId.test(id) || typeof token !== 'string' || !token.trim())) {
     throw new Error('Настройте VK_GROUP_TOKENS для каждого сообщества.');
   }
+  const testRecipient = env.VK_TEST_RECIPIENT_ID || '';
+  if (testRecipient && !numericId.test(testRecipient)) throw new Error('VK_TEST_RECIPIENT_ID должен быть числовым ID.');
   return {
-    origin: origin.origin, host: origin.host, appId, groups,
+    origin: origin.origin, host: origin.host, appId, groups, testRecipient,
     secret: required(env.VK_APP_SECRET, 'Укажите VK_APP_SECRET.'),
     apiVersion: required(env.VK_API_VERSION, 'Укажите VK_API_VERSION.'),
     port: Number(env.VK_PUBLIC_PORT || 3197),
@@ -59,4 +61,26 @@ export async function vkAllowsMessages(config, groupId, userId, request = fetch)
   const allowed = result?.response?.is_allowed;
   if (allowed !== 0 && allowed !== 1) fail('Не удалось проверить разрешение на сообщения ВКонтакте.', 502);
   return allowed === 1;
+}
+
+export async function vkSendTest(config, groupId, message, randomId) {
+  const userId = config.testRecipient;
+  if (!userId || !config.groups.has(groupId)) fail('Тестовая отправка для сообщества пока недоступна.', 404);
+  if (!await vkAllowsMessages(config, groupId, userId)) fail('Получателю нужно разрешить сообщения от этого сообщества.', 403);
+  const body = new URLSearchParams({ v: config.apiVersion, access_token: config.groups.get(groupId),
+    peer_id: userId, message, random_id: String(randomId) });
+  let result;
+  try {
+    const response = await fetch('https://api.vk.com/method/messages.send', {
+      method: 'POST', body, signal: AbortSignal.timeout(10000),
+    });
+    if (response.ok) result = await response.json();
+  } catch {
+    fail('ВКонтакте не подтвердил отправку. Можно повторить запрос из этой формы.', 502);
+  }
+  if (Number.isInteger(result?.error?.error_code)) fail(`ВКонтакте отклонил сообщение. Код ошибки ${result.error.error_code}.`, 502);
+  if (!Number.isSafeInteger(result?.response) || result.response < 1) {
+    fail('ВКонтакте не подтвердил отправку. Можно повторить запрос из этой формы.', 502);
+  }
+  return result.response;
 }

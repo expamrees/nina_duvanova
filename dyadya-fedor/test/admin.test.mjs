@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,25 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const origin = 'https://cabinet.example.test';
 const local = 'http://127.0.0.1:3296';
+const startWithMockVk = `
+const tokens = JSON.parse(process.env.VK_GROUP_TOKENS);
+const sent = new Set();
+globalThis.fetch = async (url, { body }) => {
+  const group = Object.keys(tokens).find(id => tokens[id] === body.get('access_token'));
+  if (!group || !url.startsWith('https://api.vk.com/method/')) throw Error('Unexpected VK token');
+  if (url.endsWith('messages.isMessagesFromGroupAllowed')) {
+    if (body.get('group_id') !== group || body.get('user_id') !== '700') throw Error('Invalid permission check');
+    return Response.json({ response: { is_allowed: group === '500' ? 0 : 1 } });
+  }
+  if (!url.endsWith('messages.send') || body.get('peer_id') !== '700' || group === '500'
+    || body.get('message') !== 'Test ' + group || !Number(body.get('random_id')) || sent.has(group)) {
+    throw Error('Invalid or duplicate send');
+  }
+  sent.add(group);
+  return Response.json({ response: Number(group) + 1 });
+};
+await import('./server.mjs');
+`;
 
 function http(path, { internal = false, body, cookie, requestOrigin } = {}) {
   const headers = internal ? {} : { Host: new URL(origin).host };
@@ -34,10 +54,11 @@ function http(path, { internal = false, body, cookie, requestOrigin } = {}) {
 
 test('public cabinet requires setup, authenticates the admin and keeps VK entry public', async () => {
   const data = mkdtempSync(join(tmpdir(), 'fedor-admin-'));
-  const app = spawn(process.execPath, ['server.mjs'], {
+  const app = spawn(process.execPath, ['--input-type=module', '-e', startWithMockVk], {
     env: { ...process.env, HOST: '127.0.0.1', PORT: '3296', VK_PUBLIC_PORT: '3297', DATA_DIR: data,
       ADMIN_WEB: '1', VK_PUBLIC_ORIGIN: origin, VK_APP_ID: '100', VK_APP_SECRET: 'mock-key',
-      VK_GROUP_TOKENS: '{"200":"mock-token"}', VK_API_VERSION: '5.199' }, stdio: 'inherit',
+      VK_GROUP_TOKENS: '{"200":"fixture-a","300":"fixture-b","400":"fixture-c","500":"fixture-denied"}',
+      VK_API_VERSION: '5.199', VK_TEST_RECIPIENT_ID: '700' }, stdio: 'inherit',
   });
   const stopped = new Promise((resolve, reject) => { app.once('exit', resolve); app.once('error', reject); });
   try {
@@ -65,6 +86,21 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
     const cookie = setCookie.split(';')[0];
     assert.equal((await http('/api/state', { cookie })).status, 200);
     assert.equal((await http('/api/channels', { cookie, body: {}, requestOrigin: 'https://other.example.test' })).status, 403);
+    for (const vkId of ['200', '300', '400', '500']) {
+      const created = await http('/api/channels', { cookie, body: { vkId, name: `Group ${vkId}` } });
+      assert.equal(created.status, 200);
+      const { id: channel } = JSON.parse(created.data);
+      const state = await http(`/api/state?channel=${channel}`, { cookie });
+      assert.equal(JSON.parse(state.data).vkTestAvailable, true);
+      const body = { channel, message: `Test ${vkId}`, requestId: randomUUID(), recipient: '999' };
+      assert.equal((await http('/api/vk/test-send', { body })).status, 401);
+      const sent = await http('/api/vk/test-send', { cookie, body });
+      assert.equal(sent.status, vkId === '500' ? 403 : 200);
+      if (vkId === '500') continue;
+      assert.deepEqual(JSON.parse(sent.data), { messageId: Number(vkId) + 1 });
+      assert.deepEqual(await http('/api/vk/test-send', { cookie, body }).then(r => JSON.parse(r.data)), JSON.parse(sent.data));
+      assert.equal((await http('/api/vk/test-send', { cookie, body: { ...body, message: 'Different message' } })).status, 409);
+    }
     assert.equal((await http('/api/auth/password', { cookie, body: {
       login: 'admin', password: credentials.nextPassword, nextPassword: 'local-example-password-2',
     } })).status, 200);

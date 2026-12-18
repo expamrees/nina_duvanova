@@ -10,6 +10,7 @@ let groupFilter = '';
 let sourceFilter = '';
 let toastTimer;
 let loadSequence = 0;
+const pendingVkTests = new Map();
 
 const sections = new Set(['campaigns', 'groups', 'people', 'channels']);
 const campaignStatuses = {
@@ -154,7 +155,8 @@ function renderCampaigns() {
     <td>${['draft', 'scheduled'].includes(item.status) ? '—' : fmtNumber.format(item.stats?.sent || 0)}</td>
     <td><div class="row-actions">${button('open-campaign', ['draft', 'scheduled'].includes(item.status) ? 'Открыть' : 'Отчёт', 'ghost', item.id)}</div></td>
   </tr>`);
-  return `${heading('Рассылки', 'Сообщения, аудитории и расписание выбранного сообщества.', button('new-campaign', '+ Новая рассылка', 'primary'))}
+  const vkTest = state.vkTestAvailable ? button('vk-test', 'Тест в VK', 'secondary') : '';
+  return `${heading('Рассылки', 'Сообщения, аудитории и расписание выбранного сообщества.', vkTest + button('new-campaign', '+ Новая рассылка', 'primary'))}
     <section class="summary-grid" aria-label="Сводка">
       ${summary('✉', campaigns.length, 'Рассылки', 'Все кампании сообщества')}
       ${summary('◷', campaigns.filter(item => ['scheduled', 'running'].includes(item.status)).length, 'В плане', 'Запланированы и отправляются')}
@@ -471,6 +473,16 @@ function showChannel() {
   `${button('close', 'Отмена', 'ghost')}<button class="btn primary" type="submit">Добавить сообщество</button>`, 'channel');
 }
 
+function showVkTest() {
+  const channel = activeChannel();
+  const pending = pendingVkTests.get(channel.id);
+  showDialog('Тест в VK',
+    `<p>Отправитель: <strong>${h(channel.name)}</strong></p><p class="muted">Одно сообщение в личный диалог настроенного тестового профиля.</p>
+    <input type="hidden" name="channel" value="${h(channel.id)}">
+    ${field('Сообщение', textarea('message', pending?.message, 'required maxlength="3000" rows="5" autofocus'))}`,
+    `${button('close', 'Отмена', 'ghost')}<button type="submit" class="btn primary">Отправить в VK</button>`, 'vk-test');
+}
+
 const variables = [
   ['{{name}}', 'Имя'], ['{{last_name}}', 'Фамилия'], ['{{fullname}}', 'Имя и фамилия'],
   ['{{vkId}}', 'VK ID'], ['{{community}}', 'Сообщество'], ['{{unsubscribe}}', 'Ссылка для отписки'],
@@ -702,6 +714,19 @@ async function saveCampaign(form, { validating = true } = {}) {
 }
 
 const submitters = {
+  async 'vk-test'(form) {
+    const channel = form.elements.channel.value;
+    const message = form.elements.message.value.trim();
+    if (!message) throw new Error('Введите текст сообщения.');
+    const existing = pendingVkTests.get(channel);
+    const requestId = existing?.message === message ? existing.requestId : crypto.randomUUID();
+    const pending = { channel, message, requestId };
+    pendingVkTests.set(channel, pending);
+    const { messageId } = await api('/api/vk/test-send', pending);
+    if (pendingVkTests.get(channel) === pending) pendingVkTests.delete(channel);
+    if (form.isConnected) dialog.close();
+    notify(`ВКонтакте принял тестовое сообщение. ID ${messageId}.`);
+  },
   import: async form => {
     const report = form.querySelector('[data-import-report]');
     report.replaceChildren();
@@ -774,6 +799,7 @@ const submitters = {
 };
 
 const actions = {
+  'vk-test': () => showVkTest(),
   close: () => dialog.close(),
   'new-campaign': () => showCampaign(),
   'open-campaign': id => showCampaign(findItem('campaigns', id)),

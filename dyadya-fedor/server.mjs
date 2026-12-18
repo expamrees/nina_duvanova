@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash, randomInt } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve, extname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import {
   now, personView, required, seed, text, topicConsent, url,
 } from './model.mjs';
 import { importSubscribers } from './imports.mjs';
-import { vkAllowsMessages, vkConfig, vkUser } from './vk.mjs';
+import { vkAllowsMessages, vkConfig, vkSendTest, vkUser } from './vk.mjs';
 import { adminAuth } from './admin-auth.mjs';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
@@ -18,6 +19,16 @@ mkdirSync(dataDir, { recursive: true });
 const storage = new DatabaseSync(join(dataDir, 'fedor.sqlite'));
 storage.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, json TEXT NOT NULL);');
 const webAdmin = pilotConfig && process.env.ADMIN_WEB === '1' ? adminAuth(storage) : null;
+const testDelivery = webAdmin && pilotConfig.testRecipient ? (() => {
+  storage.exec(`CREATE TABLE IF NOT EXISTS vk_test_delivery (
+    id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, random_id INTEGER NOT NULL, message_id INTEGER
+  ) STRICT`);
+  return {
+    reserve: storage.prepare('INSERT OR IGNORE INTO vk_test_delivery (id, fingerprint, random_id) VALUES (?, ?, ?)'),
+    load: storage.prepare('SELECT fingerprint, random_id, message_id FROM vk_test_delivery WHERE id = ?'),
+    complete: storage.prepare('UPDATE vk_test_delivery SET message_id = ? WHERE id = ?'),
+  };
+})() : null;
 const load = storage.prepare('SELECT json FROM state WHERE id = 1');
 const save = storage.prepare('INSERT INTO state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json');
 if (!load.get()) save.run(JSON.stringify(seed()));
@@ -82,7 +93,7 @@ function readApi(db, path, query) {
     const counts = new Map();
     for (const person of people) for (const membership of activeGroups(person)) counts.set(membership.id, (counts.get(membership.id) || 0) + 1);
     return {
-      channels: db.channels, channel,
+      channels: db.channels, channel, vkTestAvailable: Boolean(testDelivery && pilotConfig.groups.has(channel.vkId)),
       groups: db.groups.filter(group => group.channel === channel.id).map(group => ({
         ...group, count: counts.get(group.id) || 0,
       })),
@@ -92,6 +103,28 @@ function readApi(db, path, query) {
     };
   }
   fail('Неизвестный адрес.', 404);
+}
+
+async function sendVkTest(input) {
+  if (!testDelivery) fail('Тестовая отправка не настроена.', 404);
+  const db = read();
+  const channel = getChannel(db, required(input.channel, 'Выберите сообщество.', 20));
+  const recipient = pilotConfig.testRecipient;
+  if (!pilotConfig.groups.has(channel.vkId)) fail('Тестовая отправка для сообщества пока недоступна.', 404);
+  const person = channelPeople(db, channel.id).find(item => item.vkId === recipient);
+  if (person?.stopped || person?.importSuppressed) fail('Для получателя действует ограничение отправки.', 403);
+  const message = typeof input.message === 'string' ? input.message.trim() : '';
+  if (!message || message.length > 3000) fail('Введите сообщение длиной от 1 до 3000 символов.');
+  const requestId = input.requestId;
+  if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(requestId)) fail('Обновите форму отправки.');
+  const fingerprint = createHash('sha256').update(JSON.stringify([channel.vkId, recipient, message])).digest('hex');
+  testDelivery.reserve.run(requestId, fingerprint, randomInt(1, 2147483648));
+  const saved = testDelivery.load.get(requestId);
+  if (saved.fingerprint !== fingerprint) fail('Содержимое запроса изменилось. Откройте новую форму теста.', 409);
+  if (saved.message_id) return { messageId: saved.message_id };
+  const messageId = await vkSendTest(pilotConfig, channel.vkId, message, saved.random_id);
+  testDelivery.complete.run(messageId, requestId);
+  return { messageId };
 }
 
 function newChannel(db, input) {
@@ -479,6 +512,7 @@ async function cabinet(request, response, address, local) {
     }
   }
   if (request.method === 'GET' && path.startsWith('/api/')) return responseJson(response, readApi(read(), path, address.searchParams));
+  if (request.method === 'POST' && path === '/api/vk/test-send') return responseJson(response, await sendVkTest(await jsonBody(request, 16384)));
   if (request.method === 'POST' && path.startsWith('/api/')) {
     const body = await jsonBody(request, path.startsWith('/api/import/') ? 34 * 1024 * 1024 : undefined);
     const db = read();
