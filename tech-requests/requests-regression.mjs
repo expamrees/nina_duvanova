@@ -37,6 +37,7 @@ const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.
   YOUGILE_API_KEY:'mock',YOUGILE_COLUMN_ID:'mock',YOUGILE_API_BASE:'http://127.0.0.1:'+mock.address().port,
   PUBLIC_URL:'https://requests.example.test'
 },stdio:['ignore','pipe','pipe']})
+const childClosed=once(child,'close')
 let output=''
 child.stdout.on('data',b=>output+=b)
 child.stderr.on('data',b=>output+=b)
@@ -127,4 +128,9 @@ try{
   assert.equal((await fetchPreview(preview)).status,410)
   db.close()
   console.log('PASS inline image, access control, description links, idempotent retry, deletion after completion')
-}finally{child.kill();mock.close();mock.closeAllConnections()}
+}finally{
+  child.kill()
+  const mockClosed=new Promise((resolve,reject)=>mock.close(error=>error?reject(error):resolve()))
+  mock.closeAllConnections()
+  await Promise.all([childClosed,mockClosed])
+}
