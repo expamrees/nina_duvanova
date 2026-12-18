@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -52,15 +53,15 @@ function http(path, { internal = false, body, cookie, requestOrigin } = {}) {
   });
 }
 
-test('public cabinet requires setup, authenticates the admin and keeps VK entry public', async () => {
-  const data = mkdtempSync(join(tmpdir(), 'fedor-admin-'));
+async function startCabinet(data) {
   const app = spawn(process.execPath, ['--input-type=module', '-e', startWithMockVk], {
     env: { ...process.env, HOST: '127.0.0.1', PORT: '3296', VK_PUBLIC_PORT: '3297', DATA_DIR: data,
       ADMIN_WEB: '1', VK_PUBLIC_ORIGIN: origin, VK_APP_ID: '100', VK_APP_SECRET: 'mock-key',
       VK_GROUP_TOKENS: '{"200":"fixture-a","300":"fixture-b","400":"fixture-c","500":"fixture-denied"}',
       VK_API_VERSION: '5.199', VK_TEST_RECIPIENT_ID: '700' }, stdio: 'inherit',
   });
-  const stopped = new Promise((resolve, reject) => { app.once('exit', resolve); app.once('error', reject); });
+  const stopped = new Promise(resolve => { app.once('exit', resolve); app.once('error', resolve); });
+  const stop = async () => { app.kill(); await stopped; };
   try {
     let status;
     for (let attempt = 0; attempt < 40 && status !== 200; attempt++) {
@@ -68,6 +69,18 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
       if (status !== 200) await sleep(100);
     }
     assert.equal(status, 200);
+    return stop;
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+test('public cabinet keeps admin and staff sessions across restarts without exposing VK or user data', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'fedor-admin-'));
+  let stop;
+  try {
+    stop = await startCabinet(data);
     const credentials = { login: 'admin', password: 'admin', nextPassword: 'local-example-password-1' };
     assert.equal((await http('/')).headers.location, '/login');
     assert.match((await http('/login')).data, /Вход в кабинет/);
@@ -82,7 +95,7 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
     const signedIn = await http('/api/auth/login', { body: { login: 'admin', password: credentials.nextPassword } });
     assert.equal(signedIn.status, 200);
     const [setCookie] = signedIn.headers['set-cookie'];
-    assert.match(setCookie, /Secure; HttpOnly; SameSite=Strict/);
+    assert.match(setCookie, /Max-Age=31536000; Secure; HttpOnly; SameSite=Lax/);
     const cookie = setCookie.split(';')[0];
     const empty = await http('/api/state', { cookie });
     assert.equal(empty.status, 200);
@@ -97,6 +110,21 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
     assert.equal(operator.status, 200);
     const operatorCookie = operator.headers['set-cookie'][0].split(';')[0];
     assert.equal((await http('/api/state', { cookie: operatorCookie })).status, 200);
+    await stop();
+    stop = await startCabinet(data);
+    assert.equal((await http('/api/state', { cookie })).status, 200);
+    assert.equal((await http('/api/state', { cookie: operatorCookie })).status, 200);
+    const token = cookie.slice(cookie.indexOf('=') + 1);
+    const hash = createHash('sha256').update(token).digest('hex');
+    const database = new DatabaseSync(join(data, 'fedor.sqlite'));
+    try {
+      assert.equal(database.prepare('SELECT login FROM cabinet_session WHERE token_hash = ?').get(hash).login, 'admin');
+      assert.equal(database.prepare('SELECT login FROM cabinet_session WHERE token_hash = ?').get(token), undefined);
+      database.prepare('UPDATE cabinet_session SET expires_at = ? WHERE token_hash = ?').run(Date.now() + 24 * 60 * 60 * 1000, hash);
+    } finally { database.close(); }
+    const renewed = await http('/api/auth/status', { cookie });
+    assert.equal(renewed.status, 200);
+    assert.match(renewed.headers['set-cookie'][0], /Max-Age=31536000/);
     assert.equal((await http('/api/auth/users', { cookie: operatorCookie })).status, 403);
     assert.equal((await http('/api/auth/users', { cookie: operatorCookie, body: member })).status, 403);
     assert.equal((await http('/api/auth/password', { cookie: operatorCookie, body: {
@@ -121,13 +149,17 @@ test('public cabinet requires setup, authenticates the admin and keeps VK entry 
       assert.deepEqual(await http('/api/vk/test-send', { cookie, body }).then(r => JSON.parse(r.data)), JSON.parse(sent.data));
       assert.equal((await http('/api/vk/test-send', { cookie, body: { ...body, message: 'Different message' } })).status, 409);
     }
+    const updated = await http('/api/auth/login', { body: { login: member.email, password: 'new-operator-password' } });
+    const updatedCookie = updated.headers['set-cookie'][0].split(';')[0];
     assert.equal((await http('/api/auth/password', { cookie, body: {
       login: 'admin', password: credentials.nextPassword, nextPassword: 'local-example-password-2',
     } })).status, 200);
     assert.equal((await http('/api/state', { cookie })).status, 401);
+    assert.equal((await http('/api/state', { cookie: updatedCookie })).status, 200);
+    assert.equal((await http('/api/auth/logout', { cookie: updatedCookie, body: {} })).status, 200);
+    assert.equal((await http('/api/state', { cookie: updatedCookie })).status, 401);
   } finally {
-    app.kill();
-    await stopped;
+    if (stop) await stop();
     rmSync(data, { force: true, recursive: true });
   }
 });

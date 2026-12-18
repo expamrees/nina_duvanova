@@ -50,6 +50,10 @@ async function showUsers() {
 
 async function start() {
   const state = await api('status');
+  if (state.authenticated && !state.local && location.pathname === '/login') {
+    location.replace('/');
+    return;
+  }
   const change = state.local || location.pathname === '/account';
   if (!state.local && !state.configured) {
     status.textContent = 'Для первого входа задайте пароль в локальном кабинете.';

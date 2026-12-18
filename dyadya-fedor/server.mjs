@@ -489,7 +489,7 @@ async function cabinet(request, response, address, local) {
   if (webAdmin) {
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'no-referrer');
-    const login = local ? 'admin' : webAdmin.session(request)?.login;
+    const login = local ? 'admin' : webAdmin.session(request, response)?.login;
     if (path === '/api/auth/status' && request.method === 'GET') {
       return responseJson(response, { configured: webAdmin.configured(), local, authenticated: Boolean(login), login: login || '' });
     }
