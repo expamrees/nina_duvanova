@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Readable} from 'node:stream';
+import {normalizeBusiness,businessMetrics,costRows,saveAnalyticsCost,queueBusiness,cents} from './analytics.mjs';
+import {clubToday} from './club.mjs';
+import {analyticsPage} from './analytics-view.mjs';
+import {allowedTab,canonical,panelQuery} from './panel.mjs';
+const fields=['ID заказа','Номер','ID пользователя','Дата создания','Состав заказа','Статус','Оплачено','Валюта','Клиент: дата регистрации','user_utm_source','user_utm_campaign'];
+const order=(id,num,user,date,offer,paid,registered,source='',campaign='')=>[id,num,user,date,offer,'Завершен',paid,'RUB',registered,source,campaign];
+const payload={fields,items:[order('1','101','a','2020-01-02','Стопы','150','2020-01-01','vk','A'),order('2','102','b','2020-01-09','Ноги','30','2020-01-02','yandex','B'),order('3','103','a','2020-02-20','Шея','70','2020-01-01','vk','A'),order('4','104','c',clubToday(),'Ноги','20',clubToday())]};
+const paymentFields=['Номер','Заказ','Дата создания','Тип','Статус','Сумма','Комиссии','Получено'];
+const payment=(id,order,date,amount,status='Получен',type='Геткурс')=>[id,order,date,type,status,amount,'1 руб.','0 руб.'];
+const p={fields:paymentFields,items:[payment('p1','101','2020-01-03','100 руб.'),payment('p2','101','2020-01-04','50 руб.'),payment('p3','102','2020-01-10','30 руб.','Возвращен'),payment('p4','103','2020-02-20','70 руб.'),payment('p5','101','2020-01-05','999 руб.','Получен','Bonus account'),payment('p6','104',clubToday(),'20 руб.') ]};
+const userData={fields:['id','Создан','gc_system_user_utm_source','gc_system_user_utm_medium','gc_system_user_utm_campaign'],items:[['a','2020-01-01','vk','cpc','A'],['b','2020-01-02','yandex','cpc','B'],['c',clubToday(),'','','']]};
+const data={orders:normalizeBusiness('orders',payload).rows,payments:normalizeBusiness('payments',p).rows,users:normalizeBusiness('users',userData).rows,meta:{orders:{historyComplete:true},payments:{historyComplete:true},users:{historyComplete:true}}};
+const admin={id:'admin',role:'admin',active:true,password:'hash'};
+const state={users:[admin,{id:'target',advertiser:true,active:true,name:'Target'}],adReports:[{id:'report',owner:'target',period:'2020-01',net:10000,commission:2000}],adWeeklyReports:[{net:999999,commission:999999}],gcExports:[]};
+saveAnalyticsCost(state,admin,{id:'cost-0001',period:'2020-01',source:'vk',budget:'100',commission:'20',owner:'target'});
+const m=businessMetrics(state,data,{period:'2020-01'});
+assert.equal(m.received,15000);assert.equal(m.refunds,3000);assert.equal(m.spend,12000);assert.equal(m.fees,200);assert.equal(m.balance,2800);
+assert.equal(m.buyers,1);assert.equal(m.registrations,2);assert.equal(m.orderUsers,2);assert.equal(m.orderBuyers,1);assert.equal(m.repeatBuyers,1);
+assert.equal(m.channels.find(row=>row.source==='vk').windows.find(row=>row.days===90).amount,22000);
+assert.equal(m.channels.find(row=>row.source==='vk').roas,22000/12000);
+assert.equal(m.products.find(row=>row.offer==='Стопы').orders.size,1);assert.equal(m.products.find(row=>row.offer==='Стопы').payments,2);
+assert.equal(m.internal,1);assert.equal(m.known,2);assert.equal(m.cohortProducts.length,3);
+assert.equal(businessMetrics(state,data,{period:'2020-01',offer:'Стопы'}).cohort.length,2,'Product filter must not turn the acquisition cohort into buyers only');
+const fresh=businessMetrics(state,data,{period:clubToday().slice(0,7)});assert.equal(fresh.windows.find(row=>row.days===30).mature,0);
+assert.equal(fresh.channels[0].windows.find(row=>row.days===30).allMature,false);
+const missing=businessMetrics({...state,adReports:[],analyticsCosts:[]},data,{period:'2020-01'});assert.equal(missing.hasCost,false);assert.equal(missing.channels[0].roas,null);
+const preliminary={users:state.users,analyticsCosts:state.analyticsCosts};assert.equal(costRows(preliminary,'2020-01').rows[0].origin,'Предварительный отчёт');
+assert.equal(costRows(state,'2020-01').rows[0].origin,'Месячный отчёт');assert.equal(costRows(state,'2020-01').rows.length,1);
+saveAnalyticsCost(state,admin,{id:'cost-0001',period:'2020-01',source:'vk',budget:'100',commission:'20',owner:'target'});assert.equal(state.analyticsCosts.length,1,'Idempotent form resubmission');
+assert.throws(()=>saveAnalyticsCost(state,admin,{id:'cost-0002',period:'2020-01',source:'vk',budget:'1',commission:'0',reportId:'report'}),/превышает/);
+assert.throws(()=>saveAnalyticsCost(state,{role:'staff',active:true,password:'x',analyticsAccess:true},{id:'cost-0002'}),/администратор/);
+const conflict=structuredClone(data);conflict.orders[0].userUtm.source='other';assert.equal(businessMetrics(state,conflict,{period:'2020-01'}).unknown,1);
+assert.equal(cents('1 234,56 руб.'),123456);assert.equal(cents('12x'),null);assert.equal(cents('12 USD'),null);
+assert.throws(()=>normalizeBusiness('payments',{fields:[],items:[]}),/schema/);
+assert.equal(normalizeBusiness('orders',{fields,items:[payload.items[0],payload.items[0]]}).rows.length,1);
+const dup=structuredClone(payload.items[0]);dup[4]='Другое';assert.throws(()=>normalizeBusiness('orders',{fields,items:[payload.items[0],dup]}),/duplicate/);
+queueBusiness(state,admin,{full:true});assert.equal(state.gcExports.length,3);queueBusiness(state,admin,{full:true});assert.equal(state.gcExports.length,3);
+for(const section of ['money','traffic','funnels','customers','products','sources']) {
+  const path='/analytics/'+section+'/';assert.equal(canonical(panelQuery(new URL('http://local'+path)),admin),path);
+  assert.equal(allowedTab({role:'staff'},'business-'+section,new URLSearchParams()),false);
+  const html=analyticsPage(state,admin,new URLSearchParams({tab:'business-'+section,period:'2020-01'}),data,true);
+  assert(!html.includes('NaN'));assert(!html.includes('undefined'));assert(html.includes('12:00'));
+}
+const statusQuery=new URLSearchParams({tab:'analytics'});
+const statusState={...state,gcExports:[{id:'live',businessKind:'payments',scope:'business-payments',status:'polling',from:'2020-01-01',to:'2020-01-31'}]};
+assert.match(analyticsPage(statusState,admin,statusQuery,data,true,false,{phase:'idle',updated:Date.now()}),/GetCourse готовит файл · Платежи · 2020-01-01/);
+assert.match(analyticsPage(statusState,admin,statusQuery,data,true,false,{phase:'downloading',job:'live',updated:Date.now()}),/Получает ответ GetCourse/);
+assert.match(analyticsPage(statusState,admin,statusQuery,data,true,false,{phase:'idle',updated:Date.now()-66000}),/Загрузчик не подтверждает работу/);
+assert.match(analyticsPage(statusState,admin,statusQuery,data,false,true),/Синхронизация на паузе/);
+const directory=mkdtempSync(join(tmpdir(),'analytics-test-'));process.env.SMZ_DATA_DIR=directory;
+const {storeAnalytics,analyticsDataset}=await import('./analytics-data.mjs');const {db}=await import('./store.mjs');
+try {
+  storeAnalytics('orders',payload,{full:true,from:'2000-01-01',to:clubToday(),exportId:'1'});
+  assert.equal(analyticsDataset().orders.length,4);
+  const changed=structuredClone(payload);changed.items[0][4]='Новое название';changed.items=changed.items.slice(0,1);
+  storeAnalytics('orders',changed,{full:false,from:'2020-01-01',to:clubToday(),exportId:'2'});assert.equal(analyticsDataset().orders.length,4);assert.equal(analyticsDataset().orders.find(row=>row.id==='1').offer,'Новое название');
+  assert.equal(analyticsDataset().meta.orders.historyComplete,true);
+  const broken=structuredClone(payload);broken.items[0][6]='error';assert.throws(()=>storeAnalytics('orders',broken,{full:true}));assert.equal(analyticsDataset().orders.length,4);
+  storeAnalytics('orders',changed,{full:true,from:'2000-01-01',to:clubToday(),exportId:'3'});assert.equal(analyticsDataset().orders.length,1);
+  storeAnalytics('users',{fields:['id','Создан'],items:[['a','2020-01-01'],['z','2019-01-01']]},{full:true,from:'2000-01-01',to:clubToday(),exportId:'4'});
+  assert.equal(analyticsDataset('2020-01').users.length,1,'Unrelated lead-only profiles stay outside the in-memory cohort');
+  Object.assign(process.env,{SMZ_HANDLER_ONLY:'1',SMZ_LOCAL:'1',SMZ_PORT:'3192'});
+  const {change,digest}=await import('./store.mjs');
+  change(state=>{state.users=[{...admin,name:'Admin'},{id:'staff',name:'Staff',role:'staff',active:true,password:'hash'},{id:'analyst',name:'Analyst',role:'staff',active:true,password:'hash',analyticsAccess:true,financeDisabled:true}];state.sessions=state.users.map(person=>({key:digest('token'+person.id),user:person.id,expires:Date.now()+60000}));});
+  const {handleRequest}=await import('./server.mjs');
+  const request=async(path,as='admin',fields)=>{
+    const body=fields?new URLSearchParams(fields).toString():'';
+    const req=Object.assign(Readable.from(body?[Buffer.from(body)]:[]),{url:path,method:fields?'POST':'GET',headers:{cookie:'panel_session=token'+as,origin:'http://127.0.0.1:3192',...(fields?{'content-type':'application/x-www-form-urlencoded','content-length':String(Buffer.byteLength(body))}:{})},socket:{remoteAddress:'127.0.0.1'}});
+    let status,headers,text;await handleRequest(req,{writeHead(code,values){status=code;headers=values;},end(value){text=String(value||'');}});return {status,headers,text};
+  };
+  for(const section of ['money','traffic','funnels','customers','products','sources']) {
+    const path='/analytics/'+section+'/';assert.equal((await request(path)).status,200);assert.equal((await request(path,'staff')).status,403);assert.equal((await request(path,'analyst')).status,200);
+  }
+  const costInput={action:'analytics-cost',costId:'http-cost-0001',period:'2020-01',source:'vk',budget:'10',commission:'1'};
+  assert.equal((await request('/analytics/money/','analyst',costInput)).status,400);
+  assert.equal((await request('/analytics/money/','admin',costInput)).status,303);
+  assert.equal((await request('/analytics/money/','admin',costInput)).status,303);
+  assert.equal((await import('./store.mjs')).read().analyticsCosts.length,1);
+} finally {db.close();rmSync(directory,{recursive:true,force:true});}
+console.log('OK: Six dashboards, installment deduplication, refunds, balance exclusion, cohort maturity, unknown costs, report replacement, source conflicts, permissions and atomic warehouse refresh');

@@ -1,0 +1,417 @@
+.tks-landing,
+.tks-landing *,
+.tks-landing *::before,
+.tks-landing *::after {
+  box-sizing: border-box;
+}
+
+.tks-landing {
+  --tks-ink: #002742;
+  --tks-text: #314957;
+  --tks-mint: #e1f7f1;
+  --tks-line: #d3e2df;
+  --tks-form-border: #90aba3;
+  --tks-red: #dc403b;
+  --tks-red-hover: #bb302c;
+  color: var(--tks-ink);
+  background: #fff;
+  font: 400 18px/1.55 Roboto, Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.tks-landing :is(h1, h2, h3, p, ul, ol) {
+  margin: 0;
+}
+
+.tks-landing :is(h1, h2, h3) {
+  color: inherit;
+  font-family: inherit;
+  font-weight: 700;
+}
+
+.tks-landing h1 {
+  font-size: clamp(38px, 6vw, 74px);
+  line-height: 1.04;
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+
+.tks-landing h2 {
+  font-size: clamp(30px, 4vw, 48px);
+  line-height: 1.13;
+  letter-spacing: -.03em;
+}
+
+.tks-landing h3 {
+  font-size: 19px;
+  line-height: 1.27;
+}
+
+.tks-landing p {
+  color: var(--tks-text);
+}
+
+.tks-landing a {
+  color: var(--tks-ink);
+}
+
+.tks-landing :is(a, summary):focus-visible {
+  outline: 2px solid var(--tks-ink);
+  outline-offset: 4px;
+}
+
+.tks-landing [id],
+#tks-order {
+  scroll-margin-top: 20px;
+}
+
+.tks-shell {
+  width: min(1060px, calc(100% - 64px));
+  margin-inline: auto;
+}
+
+.tks-header {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-header-inner,
+.tks-nav,
+.tks-actions,
+.tks-purchase {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.tks-header-inner {
+  min-height: 65px;
+  justify-content: space-between;
+}
+
+.tks-landing .tks-brand,
+.tks-nav a,
+.tks-text-link {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.tks-nav a:hover,
+.tks-text-link {
+  text-decoration: underline;
+  text-underline-offset: .24em;
+}
+
+.tks-hero {
+  background: var(--tks-mint);
+  padding-block: clamp(43px, 8vw, 104px);
+}
+
+.tks-hero-copy {
+  max-width: 860px;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.tks-landing .tks-eyebrow,
+.tks-landing .tks-medium {
+  color: var(--tks-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.tks-landing .tks-eyebrow {
+  margin-bottom: 12px;
+}
+
+.tks-landing .tks-lead {
+  max-width: 610px;
+  margin: 15px auto 0;
+  font-size: clamp(18px, 2vw, 21px);
+}
+
+.tks-actions {
+  justify-content: center;
+  margin-top: 24px;
+}
+
+.tks-landing .tks-button {
+  display: inline-flex;
+  min-height: 50px;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 21px;
+  border-radius: 30px;
+  color: #fff;
+  background: var(--tks-red);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.29;
+  text-align: center;
+  text-decoration: none;
+}
+
+.tks-landing .tks-button:hover {
+  color: #fff;
+  background: var(--tks-red-hover);
+}
+
+.tks-landing .tks-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0;
+  list-style: none;
+}
+
+.tks-facts {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-facts li {
+  padding: 21px 20px;
+}
+
+.tks-facts li + li {
+  border-left: 1px solid var(--tks-line);
+}
+
+.tks-facts strong,
+.tks-facts li > span {
+  display: block;
+}
+
+.tks-facts strong {
+  margin-bottom: 3px;
+  font-size: clamp(17px, 3vw, 23px);
+  line-height: 1.2;
+}
+
+.tks-facts li > span {
+  color: var(--tks-text);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.tks-section {
+  padding-block: clamp(38px, 6vw, 78px);
+}
+
+.tks-program,
+.tks-faq,
+.tks-packages {
+  display: grid;
+  grid-template-columns: minmax(0, .76fr) minmax(0, 1.24fr);
+  align-items: start;
+  gap: clamp(24px, 5vw, 60px);
+}
+
+.tks-landing :is(.tks-section-intro,.tks-packages-copy) > p:not(.tks-eyebrow) {
+  margin-top: 12px;
+}
+
+.tks-note {
+  margin-top: 18px;
+  padding-left: 13px;
+  border-left: 3px solid var(--tks-form-border);
+}
+
+.tks-note strong {
+  display: block;
+}
+
+.tks-note p {
+  font-size: 17px;
+}
+
+.tks-landing .tks-lesson-list {
+  border-top: 1px solid var(--tks-line);
+  padding: 0;
+  list-style: none;
+}
+
+.tks-lesson {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 12px;
+  padding-block: 15px;
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-lesson-index,
+.tks-duration {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tks-lesson-index {
+  font-weight: 700;
+}
+
+.tks-duration {
+  color: var(--tks-text);
+  white-space: nowrap;
+}
+
+.tks-lesson p,
+.tks-bonus p:last-child {
+  margin-top: 5px;
+  font-size: 17px;
+}
+
+.tks-bonuses {
+  background: #f0faf7;
+  border-block: 1px solid var(--tks-line);
+}
+
+.tks-bonus-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 34px;
+  margin-top: 22px;
+}
+
+.tks-bonus {
+  min-width: 0;
+  padding-block: 17px;
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-landing .tks-medium {
+  margin-bottom: 5px;
+}
+
+.tks-questions {
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-questions details {
+  border-bottom: 1px solid var(--tks-line);
+}
+
+.tks-questions summary {
+  position: relative;
+  min-height: 48px;
+  padding: 12px 34px 12px 0;
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+
+.tks-questions summary::-webkit-details-marker {
+  display: none;
+}
+
+.tks-questions summary::after {
+  position: absolute;
+  top: 10px;
+  right: 6px;
+  color: var(--tks-ink);
+  content: "+";
+  font: 400 22px/1.2 Roboto, Arial, sans-serif;
+}
+
+.tks-questions details[open] summary::after {
+  content: "−";
+}
+
+.tks-questions details > p {
+  padding-bottom: 12px;
+}
+
+.tks-packages {
+  align-items: center;
+  border-top: 1px solid var(--tks-line);
+}
+
+.tks-package-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 14px;
+}
+
+.tks-package {
+  padding: clamp(20px, 4vw, 35px);
+  border: 1px solid var(--tks-form-border);
+  border-radius: 25px;
+  background: var(--tks-mint);
+}
+
+.tks-package h3 {
+  font-size: clamp(23px, 3vw, 30px);
+}
+
+.tks-landing .tks-package ul {
+  margin-top: 12px;
+  padding: 0 0 0 1.13em;
+  list-style: disc outside;
+}
+
+.tks-package li + li {
+  margin-top: 4px;
+}
+
+.tks-purchase {
+  margin-top: 17px;
+  padding-top: 16px;
+  border-top: 1px solid var(--tks-form-border);
+}
+
+.tks-landing .tks-price {
+  color: var(--tks-ink);
+  font-size: clamp(27px, 4vw, 35px);
+  font-weight: 700;
+  line-height: 1.18;
+  white-space: nowrap;
+}
+
+@media (max-width: 780px) {
+  .tks-program,
+  .tks-faq,
+  .tks-packages {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 580px) {
+  .tks-shell {
+    width: calc(100% - 32px);
+  }
+
+  .tks-header-inner {
+    gap: 0 14px;
+    padding-block: 5px;
+  }
+
+  .tks-nav {
+    gap: 0 18px;
+  }
+
+  .tks-facts li {
+    padding: 13px 8px;
+  }
+
+  .tks-facts li > span {
+    font-size: 14px;
+  }
+
+  .tks-bonus-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+}
+
+@media (max-width: 360px) {
+  .tks-lesson {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .tks-duration {
+    grid-column: 2;
+  }
+}

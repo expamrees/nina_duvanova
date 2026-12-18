@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!*.mjs
+!*.js
+!payment-pdf.py
+!style.css
+getcourse.local.json
+panel-requests.local.json

@@ -1,0 +1,135 @@
+<div class="tks-landing" lang="ru" id="tks-top">
+  <header class="tks-header">
+    <div class="tks-shell tks-header-inner">
+      <a class="tks-brand" href="#tks-top">Лёгкие ноги без боли</a>
+      <nav class="tks-nav" aria-label="Разделы программы">
+        <a href="#tks-program">Уроки</a>
+        <a href="#tks-bonuses">Бонусы</a>
+        <a href="#tks-packages">Цена</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="tks-hero" aria-labelledby="tks-heading">
+    <div class="tks-shell">
+      <div class="tks-hero-copy">
+        <p class="tks-eyebrow">Видеокурс Нины Дувановой</p>
+        <h1 id="tks-heading">Легче ходить и больше гулять</h1>
+        <p class="tks-lead">Мягкие упражнения для стоп, коленей и таза, чтобы легче было вставать утром, спускаться по лестнице и гулять с близкими.</p>
+        <div class="tks-actions">
+          <a class="tks-button" href="#tks-program">Посмотреть уроки</a>
+          <a class="tks-text-link" href="#tks-order">Оплатить сейчас</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="tks-shell">
+    <ul class="tks-facts" aria-label="Формат курса">
+      <li><strong>5 уроков</strong><span>Занимаетесь дома по видео</span></li>
+      <li><strong>14–17 минут</strong><span>Одно видео с упражнениями</span></li>
+      <li><strong>4 бонуса</strong><span>Три видео и одна аудиозапись</span></li>
+    </ul>
+
+    <section class="tks-section tks-program" id="tks-program" aria-labelledby="tks-program-heading">
+      <div class="tks-section-intro">
+        <h2 id="tks-program-heading">Как проходят занятия</h2>
+        <p>Сначала вы посмотрите, как стоите и двигаетесь. Затем разучите упражнения для стоп, коленей и таза и соедините их в одном занятии.</p>
+        <aside class="tks-note" aria-label="Порядок доступа к урокам">
+          <strong>Когда можно начать</strong>
+          <p>Первые два урока откроются сразу после оплаты. Остальные три будут открываться по одному в день.</p>
+        </aside>
+      </div>
+      <ol class="tks-lesson-list">
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">01</span>
+          <div><h3>Как ноги двигаются при ходьбе</h3><p>Перед зеркалом посмотрите, как стоят стопы и на какую ногу опираетесь сильнее.</p></div>
+          <span class="tks-duration">7 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">02</span>
+          <div><h3>Мягкие упражнения для стоп</h3><p>Разомнёте пальцы и подошву и потренируетесь чувствовать опору под ногами.</p></div>
+          <span class="tks-duration">14 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">03</span>
+          <div><h3>Упражнения для поддержки коленей</h3><p>Поработаете с мышцами бедра и голени, которые помогают колену при ходьбе.</p></div>
+          <span class="tks-duration">17 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">04</span>
+          <div><h3>Мягкие движения для таза</h3><p>Попробуете наклоны и повороты и почувствуете, как таз помогает вам шагать.</p></div>
+          <span class="tks-duration">15 мин</span>
+        </li>
+        <li class="tks-lesson">
+          <span class="tks-lesson-index" aria-hidden="true">05</span>
+          <div><h3>Готовый комплекс для ног</h3><p>Повторите знакомые движения и соедините их в одном занятии.</p></div>
+          <span class="tks-duration">17 мин</span>
+        </li>
+      </ol>
+    </section>
+  </div>
+
+  <section class="tks-bonuses" id="tks-bonuses" aria-labelledby="tks-bonuses-heading">
+    <div class="tks-shell tks-section">
+      <h2 id="tks-bonuses-heading">Четыре бонуса к урокам</h2>
+      <div class="tks-bonus-grid">
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 7 минут</p>
+          <h3>Пять частых ошибок в уходе за ногами</h3>
+          <p>Разберёте, какие привычки можно изменить, чтобы лучше заботиться о ногах.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 5 минут</p>
+          <h3>Как начать с простых движений</h3>
+          <p>Узнаете, как двигаться медленнее и делать движения поменьше, если так удобнее.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Видео · 4 минуты</p>
+          <h3>Как найти время на занятия</h3>
+          <p>Выберете удобный момент для упражнений даже когда дел много.</p>
+        </article>
+        <article class="tks-bonus">
+          <p class="tks-medium">Аудио · 16 минут</p>
+          <h3>Как перестать откладывать занятия</h3>
+          <p>Послушаете, с чего начать, если давно хотели заниматься и всё время откладывали.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <div class="tks-shell">
+    <section class="tks-section tks-faq" aria-labelledby="tks-faq-heading">
+      <h2 id="tks-faq-heading">Частые вопросы</h2>
+      <div class="tks-questions">
+        <details><summary>Я давно не занималась. Справлюсь?</summary><p>Нина показывает упражнения на видео. Можно повторять за ней в своём темпе, ставить видео на паузу и пересматривать движения.</p></details>
+        <details><summary>Что приготовить дома?</summary><p>Устойчивый стул, зеркало, упругую подушку, две толстые книги или блоки для йоги и две нетканые салфетки. Для некоторых движений понадобится место на полу и опора о стену.</p></details>
+        <details><summary>Что делать, если пропущу день?</summary><p>Продолжите с того урока, на котором остановились. Одного занятия в день достаточно.</p></details>
+        <details><summary>Где смотреть уроки после оплаты?</summary><p>В личном кабинете GetCourse. Уроки можно открывать с телефона или компьютера.</p></details>
+      </div>
+    </section>
+
+    <section class="tks-section tks-packages" id="tks-packages" aria-labelledby="tks-packages-heading">
+      <div class="tks-packages-copy">
+        <h2 id="tks-packages-heading">Доступ к курсу</h2>
+        <p>В первом уроке Нина покажет, как понаблюдать за движениями ног. Следом можно открыть первое видео с упражнениями.</p>
+      </div>
+      <div class="tks-package-grid">
+        <article class="tks-package">
+          <h3>Лёгкие ноги без боли</h3>
+          <ul>
+            <li>Вводный урок и четыре видео с упражнениями</li>
+            <li>Три бонусных видео и одна аудиозапись</li>
+          </ul>
+          <div class="tks-purchase">
+            <p class="tks-price">1 990 ₽</p>
+            <a class="tks-button" href="#tks-order">Перейти к оформлению <span aria-hidden="true">↓</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Сразу под HTML-блоком разместите штатную «Форму продажи» GetCourse с предложением курса. -->
+<div id="tks-order" tabindex="-1" aria-label="Оформление заказа"></div>
