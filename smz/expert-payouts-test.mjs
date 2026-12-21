@@ -7,7 +7,7 @@ import {Readable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 
-test('expert invitation, submission, review and payment',async()=>{
+test('expert profile matching, submission, review and payment',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'expert-payout-'));
   const origin='http://127.0.0.1:3193';
   const env={...process.env,SMZ_DATA_DIR:directory,SMZ_ORIGIN:origin,SMZ_LOCAL:'1',SMZ_HANDLER_ONLY:'1',
@@ -32,39 +32,53 @@ test('expert invitation, submission, review and payment',async()=>{
     assert.equal(login.status,303);
     const cookie=login.headers['Set-Cookie'].split(';')[0];
     const plan='/finance/?period=2025-01';
-    const inviteForm={action:'expert-invite',expertName:'Тестовый эксперт',period:'2025-01'};
-    assert.notEqual((await request(plan,inviteForm)).status,303);
-    assert.equal((await request(plan,inviteForm,cookie)).status,303);
-    const invitation=read().expertPayouts[0];
-    const link='/smz/expert-payout/'+invitation.token+'/';
-    assert.match((await request(plan,null,cookie)).html,new RegExp(link));
+    const profile={action:'member',lastName:'Тестовая',firstName:'Алёна',patronymic:'Ивановна',
+      email:'expert@example.test',role:'staff',active:'on',membership:'guest'};
+    assert.equal((await request(plan,profile,cookie)).status,303);
+    const expert=read().users.find(user=>user.email===profile.email);
+    const link='/smz/expert-payout/';
+    const adminPage=await request(plan,null,cookie);
+    assert.match(adminPage.html,new RegExp(link));
+    assert.doesNotMatch(adminPage.html,/Создать ссылку/);
     const guest=await request(link);
     assert.equal(guest.status,200);
     assert.match(guest.html,/Добавить выступление/);
-    assert.doesNotMatch(guest.html,/Тестовый эксперт/);
+    assert.match(guest.html,/Фамилия, имя и отчество/);
+    assert.doesNotMatch(guest.html,/Тестовая|expert@example.test/);
     const fields=[['title','Вебинар'],['appearance','2025-01-15'],['quantity','2'],['rate','1500,50'],
       ['title','Семинар <итоги>'],['appearance','2025-01-20'],['quantity','1'],['rate','500']];
-    assert.equal((await request(link,fields,'','https://other.example.test')).status,400);
-    assert.equal((await request(link,[...fields.slice(0,3),['rate','0']])).status,400);
-    assert.ok(!read().expertPayouts[0].submission);
-    assert.equal((await request(link,fields)).status,303);
-    assert.equal((await request(link,fields)).status,303);
-    assert.match((await request(link)).html,/Заявка отправлена/);
-    assert.equal(read().expertPayouts[0].submission.amount,350100);
+    const matching=['fullName','ТЕСТОВАЯ   Алена Ивановна'];
+    assert.equal((await request(link,[...fields,matching],'','https://other.example.test')).status,400);
+    assert.equal((await request(link,[...fields.slice(0,3),['rate','0'],matching])).status,400);
+    assert.match((await request(link,[...fields,['fullName','Другая Анна Ивановна']])).html,/Не удалось однозначно найти профиль/);
+    assert.ok(!read().expertPayouts?.length);
+    const submitted=await request(link,[...fields,matching]);
+    assert.equal(submitted.status,303);
+    assert.match((await request(submitted.headers.Location)).html,/Заявка отправлена/);
+    assert.equal((await request(link,[...fields,matching])).status,303);
+    const [application]=read().expertPayouts;
+    assert.equal(read().expertPayouts.length,1);
+    assert.equal(application.owner,expert.id);
+    assert.equal(application.submission.amount,350100);
     const pending=await request(plan,null,cookie);
     assert.match(pending.html,/На проверке/);
     assert.match(pending.html,/Семинар &lt;итоги&gt;/);
-    const statusForm={expert:invitation.id,period:'2025-01'};
+    assert.match(pending.html,new RegExp('/finance/contractors/'+expert.id+'/'));
+    const statusForm={expert:application.id,period:'2025-01'};
     assert.equal((await request(plan,{...statusForm,action:'expert-paid'},cookie)).status,400);
     assert.equal((await request(plan,{...statusForm,action:'expert-approve'},cookie)).status,303);
     assert.equal((await request(plan,{...statusForm,action:'expert-paid'},cookie)).status,303);
     assert.equal((await request(plan,{...statusForm,action:'expert-paid'},cookie)).status,400);
     assert.match((await request(plan,null,cookie)).html,/Оплачено<\/h2><strong>3\s501,00/);
 
-    assert.equal((await request(plan,inviteForm,cookie)).status,303);
-    const second=read().expertPayouts[1];
-    assert.equal((await request(plan,{...statusForm,expert:second.id,action:'expert-revoke'},cookie)).status,303);
-    assert.equal((await request('/smz/expert-payout/'+second.token+'/')).status,404);
+    const nextFields=fields.map(([name,value],index)=>[name,index===0?'Другой вебинар':value]);
+    assert.equal((await request(link,[...nextFields,matching])).status,303);
+    assert.equal(read().expertPayouts.length,2);
+    assert.equal((await request(plan,{...profile,email:'duplicate@example.test'},cookie)).status,303);
+    const ambiguous=await request(link,[...nextFields,matching]);
+    assert.equal(ambiguous.status,400);
+    assert.match(ambiguous.html,/Не удалось однозначно найти профиль/);
+    assert.doesNotMatch(ambiguous.html,/duplicate@example.test/);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});
