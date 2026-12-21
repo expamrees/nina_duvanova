@@ -8,7 +8,7 @@ import {db,read,change,stamp,code,digest,hash,verify,month,stages,makeCase,advan
 import {workFingerprint,payBreakdown,paymentTransitionCandidate,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments} from './store.mjs';
 import {adCommission,validReportWeek,trafficCommissionPlan} from './store.mjs';
 import {paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
-import {render,renderTestRun} from './view.mjs';
+import {render,renderExpertPayout,renderTestRun} from './view.mjs';
 import {sync,queueEnabled} from './yougile.mjs';
 import {gcDownload,requestGcExport,gcConfigured} from './getcourse.mjs';
 import {allowedTab,canFinance,canTraffic,canAnalytics,canTranscribe,canonical,launchPath,panelLinks,panelPath,panelQuery,safeReturnTo,services} from './panel.mjs';
@@ -516,6 +516,35 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
+  if(['expert-invite','expert-revoke','expert-approve','expert-paid'].includes(action)) {
+    need(admin,'Выплаты гостям-экспертам ведёт администратор');
+    const invites=state.expertPayouts||=[];
+    const period=get('period',7);
+    const location='?tab=plan'+(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)?'&period='+period:'');
+    if(action==='expert-invite') {
+      const name=get('expertName',180);
+      need(name,'Укажите имя эксперта');
+      invites.push({id:id(),token:code(),name,created:stamp(),createdBy:user.id,expires:Date.now()+30*86400000});
+    } else {
+      const invite=invites.find(entry=>entry.id===get('expert'));
+      need(invite,'Заявка гостя-эксперта не найдена');
+      if(action==='expert-revoke') {
+        need(!invite.submission&&!invite.revoked,'По ссылке уже отправлена заявка или она закрыта');
+        invite.revoked=stamp();
+      } else {
+        const submission=invite.submission;
+        need(submission,'Эксперт ещё не отправил заявку');
+        if(action==='expert-approve') {
+          need(!submission.approved,'Заявка уже согласована');
+          submission.approved={at:stamp(),by:user.id};
+        } else {
+          need(submission.approved&&!submission.paid,'Для отметки оплаты нужна согласованная заявка без оплаты');
+          submission.paid={at:stamp(),by:user.id};
+        }
+      }
+    }
+    return {location};
+  }
   if(action==='payout-month-settings') {
     need(admin,'Месяц выплат настраивает администратор');
     const days=get('previousPayoutMonthDays');
@@ -2059,6 +2088,49 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         !preview&&person?.id===trafficDraft?.owner?trafficDraft:undefined),person));
     };
     try {
+      const expertToken=path.match(/^\/smz\/expert-payout\/([\w-]{32})\/$/)?.[1];
+      if(expertToken) {
+        const expertHeaders={'Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'};
+        const expertPage=(status,options)=>reply(status,renderExpertPayout(path,options),'text/html; charset=utf-8',expertHeaders);
+        const findInvite=state=>(state.expertPayouts||[]).find(entry=>entry.token===expertToken);
+        const invite=findInvite(read());
+        if(!invite||invite.revoked||(!invite.submission&&invite.expires<=Date.now())) return expertPage(404,{closed:true});
+        if(req.method==='GET') return expertPage(200,{sent:Boolean(invite.submission)});
+        if(req.method!=='POST') return reply(405,'','text/plain',{Allow:'GET, POST',...expertHeaders});
+        if(invite.submission) return reply(303,'','text/plain',{Location:path,...expertHeaders});
+        let rows=[];
+        try {
+          need(req.headers.origin===origin,'Откройте ссылку и отправьте форму из этого окна');
+          need(req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'),'Неверный формат формы');
+          const {data}=await payload(req);
+          const fields=['title','appearance','quantity','rate'].map(field=>data.getAll(field));
+          const count=fields[0].length;
+          need(count>0&&count<=6&&fields.every(values=>values.length===count),'Добавьте от 1 до 6 выступлений');
+          rows=fields[0].map((_,index)=>fields.map(values=>values[index].trim()));
+          const today=moscowToday();
+          const lines=rows.map(([title,appearance,quantity,rate],index)=>{
+            const label='Строка '+(index+1)+'. ';
+            need(title&&title.length<=240,label+'Укажите название мероприятия');
+            need(clean(appearance)&&appearance<=today,label+'Укажите дату прошедшего выступления');
+            need(/^[1-9]\d{0,3}$/.test(quantity),label+'Укажите целое количество от 1 до 9 999');
+            const amountPerEvent=trafficMoney(rate,label+'Сумма за одно выступление');
+            const amount=amountPerEvent*Number(quantity);
+            need(amount>0&&amount<=1000000000000,label+'Проверьте сумму за выступление и количество');
+            return {title,appearance,quantity:Number(quantity),rate:amountPerEvent,amount};
+          });
+          change(state=>{
+            const current=findInvite(state);
+            need(current&&!current.revoked&&(current.submission||current.expires>Date.now()),'Ссылка закрыта. Запросите новую у организатора');
+            if(current.submission) return;
+            current.submission={at:stamp(),period:lines.map(row=>row.appearance).sort().at(-1).slice(0,7),lines,
+              amount:lines.reduce((sum,row)=>sum+row.amount,0)};
+          });
+          return reply(303,'','text/plain',{Location:path,...expertHeaders});
+        } catch(error) {
+          if(!(error instanceof Rejection)) throw error;
+          return expertPage(400,{rows,message:error.message});
+        }
+      }
       if(isTranscriber) {
         const state=read(),actor=userFor(state,token);
         const allowed=()=>{

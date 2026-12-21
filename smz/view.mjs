@@ -37,6 +37,24 @@ const details=(title,body)=>'<details><summary>'+esc(title)+'</summary>'+body+'<
 const completedStep=(title,body)=>'<details class="completed-step"><summary>'+esc(title)+'</summary>'+body+'</details>';
 const form=(query,action,fields,label,more='',upload=false,submitAttributes='')=>'<form method="post" action="'+route+esc(query)+'"'+(upload?' enctype="multipart/form-data"':'')+'>'+hidden('action',action)+more+(fields?'<div class="fields">'+fields+'</div>':'')+button(label,!fields,submitAttributes)+'</form>';
 const table=(headers,rows,empty='Пока здесь пусто.',responsive=false)=>rows.length?'<div class="table"><table><thead><tr>'+headers.map(label=>'<th>'+esc(label)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>'<td'+(responsive?' data-label="'+esc(headers[index])+'"':'')+'>'+(responsive?'<span>'+cell+'</span>':cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="muted">'+esc(empty)+'</p>';
+export function renderExpertPayout(path,{closed=false,sent=false,rows=[],message=''}={}) {
+  const fields=([title,appearance,quantity,rate]=[],removable=false)=>'<fieldset class="card" data-service-component><legend>Выступление</legend>'+
+    input('Название вебинара или мероприятия','title','text',title,'required maxlength="240"')+
+    '<div class="grid">'+input('Дата выступления','appearance','date',appearance,'required max="'+moscowToday()+'"')+
+    input('Количество','quantity','number',quantity??'1','required min="1" max="9999" step="1"')+
+    input('Сумма за одно выступление, ₽','rate','text',rate,'required inputmode="decimal" maxlength="24"')+'</div>'+
+    (removable?button('Убрать выступление',true,'type="button" data-remove-component'):'')+'</fieldset>';
+  const content=closed?'<p>Ссылка закрыта. Запросите новую у организатора.</p>':sent?
+    '<p role="status">Заявка отправлена. Организатор проверит её перед выплатой.</p>':
+    '<p>Укажите проведённые мероприятия. Если выступления прошли в разных месяцах, заявка попадёт в месяц последнего выступления.</p>'+
+    '<form method="post" action="'+esc(path)+'"><div data-service-components data-position-limit="6">'+
+    '<div data-component-list>'+(rows.length?rows:[undefined]).map((row,index)=>fields(row,index>0)).join('')+'</div>'+
+    '<template>'+fields(undefined,true)+'</template>'+button('Добавить выступление',true,'type="button" data-add-component')+
+    '</div><p>'+button('Отправить заявку')+'</p></form><script src="/smz/service-components.js" defer></script>';
+  return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
+    '<title>Выплата гостю-эксперту</title><link rel="stylesheet" href="/smz/style.css"></head><body><main><h1>Выплата гостю-эксперту</h1>'+
+    (message?'<p class="notice" role="alert">'+esc(message)+'</p>':'')+content+'</main></body></html>';
+}
 const fileList=files=>table(['Тип','Файл','Добавлен'],files.map(file=>[types[file.type],getlink(file.name,'file/'+file.id),date(file.at)]),'Файлы ещё не прикреплены.');
 const total=(item,category)=>item.work.reduce((sum,row)=>sum+(category&&row.category!==category?0:row.amount),0);
 const emailInput=value=>input('Почта','email','email',value,'required autocomplete="username"');
@@ -1078,6 +1096,27 @@ function taxPlanPanel(state,viewer,period,query) {
       date(entry.date),esc(entry.description),money(entry.amount),entry.actual?'Учтено по расходам':'Запланировано',...(manager?[getlink('Изменить',path+'&tax='+entry.id+'#tax-plan')]:[])
     ]),'Налоговые расходы на этот месяц пока не добавлены.',true)+editor)+'</div>';
 }
+function expertPayoutPanel(invites,requests,period) {
+  const path='?tab=plan&period='+period;
+  const actions=(invite,action,label)=>form(path,action,'',label,hidden('expert',invite.id)+hidden('period',period));
+  const requestTable=entries=>table(['Эксперт','Выступления','К выплате','Статус','Действие'],entries.map(invite=>{
+    const request=invite.submission;
+    return [esc(invite.name),details('Выступления · '+request.lines.length,table(['Дата','Мероприятие','Количество','За одно','Сумма'],
+      request.lines.map(row=>[date(row.appearance),esc(row.title),String(row.quantity),money(row.rate),money(row.amount)]),'')),
+      money(request.amount),request.paid?'Оплачено':request.approved?'К оплате':'На проверке',
+      request.paid?'':request.approved?actions(invite,'expert-paid','Отметить оплату'):actions(invite,'expert-approve','Согласовать')];
+  }),'Заявок за выбранный месяц пока нет.',true);
+  const pending=invites.filter(invite=>!invite.submission&&!invite.revoked&&invite.expires>Date.now());
+  const links=table(['Эксперт','Ссылка','Действует до','Действие'],pending.map(invite=>[
+    esc(invite.name),getlink('Открыть ссылку','expert-payout/'+invite.token+'/'),date(invite.expires),
+    actions(invite,'expert-revoke','Закрыть ссылку')]),'Активных ссылок пока нет.',true);
+  const paid=requests.filter(invite=>invite.submission.paid);
+  return block('Гости-эксперты',requestTable(requests.filter(invite=>!invite.submission.paid))+
+    (paid.length?details('Оплачено · '+paid.length,requestTable(paid)):'')+
+    '<details'+(pending.length?' open':'')+'><summary>Ссылки для гостей</summary>'+
+    form(path,'expert-invite',input('Имя эксперта','expertName','text','','required maxlength="180"'),
+      'Создать ссылку',hidden('period',period))+links+'</details>');
+}
 function adminHome(state,query,showPlan=false,viewer) {
   const {period,html}=monthPicker(query,showPlan?'plan':'contractors',defaultPayoutMonth(state));
   const selectedGroup=query.get('group');
@@ -1115,6 +1154,10 @@ function adminHome(state,query,showPlan=false,viewer) {
   const adRemaining=commissions.reduce((sum,row)=>sum+row.remaining,0);
   const adPaid=commissions.reduce((sum,row)=>sum+row.paid,0);
   const adTotal=adRemaining+adPaid;
+  const invites=state.expertPayouts||[];
+  const expertRequests=invites.filter(invite=>invite.submission?.period===period);
+  const expertTotal=expertRequests.reduce((sum,invite)=>sum+invite.submission.amount,0);
+  const expertPaid=expertRequests.reduce((sum,invite)=>sum+(invite.submission.paid?invite.submission.amount:0),0);
   const monthSetting=details('Какой месяц открывать в начале месяца',
     form('?tab=plan','payout-month-settings',
       input('Дней в начале месяца, когда по умолчанию открыт предыдущий месяц','previousPayoutMonthDays','number',
@@ -1130,12 +1173,13 @@ function adminHome(state,query,showPlan=false,viewer) {
   ];
   const paidCommissions=commissions.filter(row=>row.paid>0&&!row.remaining);
   return '<h1>План выплат</h1>'+html+
-    '<div class="stats"><section class="card stat"><h2>Осталось оплатить</h2><strong>'+money(remaining+reimbursements.remaining+adRemaining)+'</strong></section>'+
-    '<section class="card stat"><h2>Оплачено</h2><strong>'+money(paid+reimbursements.paid+adPaid)+'</strong></section></div>'+
+    '<div class="stats"><section class="card stat"><h2>Осталось оплатить</h2><strong>'+money(remaining+reimbursements.remaining+adRemaining+expertTotal-expertPaid)+'</strong></section>'+
+    '<section class="card stat"><h2>Оплачено</h2><strong>'+money(paid+reimbursements.paid+adPaid+expertPaid)+'</strong></section></div>'+
     (state.testRun?'':'<p><a class="button" href="/smz/test/">Тестовый прогон выплаты</a></p>'+monthSetting)+state.users.filter(person=>person.active).map(person=>contractWarnings(person,true)).join('')+
-    '<section class="card stat action"><h2>План выплат за '+esc(period)+'</h2><strong class="plan-amount">'+money(planned+reimbursements.remaining+reimbursements.paid+adTotal)+'</strong>'+
-    '<p>Самозанятые '+money(planned)+' · Комиссии таргетологов '+money(adTotal)+' · Возврат личных расходов '+money(reimbursements.remaining+reimbursements.paid)+'</p></section>'+
+    '<section class="card stat action"><h2>План выплат за '+esc(period)+'</h2><strong class="plan-amount">'+money(planned+reimbursements.remaining+reimbursements.paid+adTotal+expertTotal)+'</strong>'+
+    '<p>Самозанятые '+money(planned)+' · Комиссии таргетологов '+money(adTotal)+' · Гости-эксперты '+money(expertTotal)+' · Возврат личных расходов '+money(reimbursements.remaining+reimbursements.paid)+'</p></section>'+
     contractors+
+    (state.testRun?'':expertPayoutPanel(invites,expertRequests,period))+
     block('Таргет', '<p class="muted">В план входит только комиссия. Пока месячного отчёта нет, комиссия считается по недельным отчётам с началом в этом месяце.</p>'+commissionTable(commissions.filter(row=>row.remaining||!row.paid).map(commissionRow),'Нет комиссий к оплате.'))+
     (paidRows.length?details('Оплачено · '+paidRows.length,contractorTable(paidRows,'')):'')+
     (paidCommissions.length?details('Оплаченные комиссии · '+paidCommissions.length,commissionTable(paidCommissions.map(commissionRow),'')):'')+
