@@ -587,7 +587,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
-  if(['expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid'].includes(action)) {
+  if(['expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo'].includes(action)) {
     need(admin,'Выплаты гостям-экспертам ведёт администратор');
     const period=get('period',7);
     const planLocation='?tab=plan'+(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)?'&period='+period:'');
@@ -646,6 +646,12 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const request=(state.expertPayouts||[]).find(entry=>entry.id===get('expert'));
     const submission=request?.submission;
     need(submission,'Заявка гостя-эксперта не найдена');
+    if(action==='expert-remove-demo') {
+      need(submission.demo,'Удалять можно только демонстрационные черновики');
+      state.expertPayouts=state.expertPayouts.filter(entry=>entry.id!==request.id);
+      return {location:'?tab=plan&period='+submission.period};
+    }
+    need(!submission.demo,'Демонстрационный черновик нельзя согласовать или оплатить');
     if(action==='expert-approve') {
       need(!submission.approved,'Заявка уже согласована');
       submission.approved={at:stamp(),by:user.id};

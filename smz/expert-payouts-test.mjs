@@ -18,7 +18,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal(boot.status,0,boot.stderr);
     Object.assign(process.env,env);
     const {handleRequest}=await import('./server.mjs');
-    const {db,read}=await import('./store.mjs');
+    const {db,read,change}=await import('./store.mjs');
     database=db;
     async function request(url,fields,cookie='',requestOrigin=origin) {
       const body=fields?new URLSearchParams(fields).toString():'';
@@ -105,6 +105,15 @@ test('expert profile matching, submission, review and payment',async()=>{
     const narrowed=JSON.parse((await request(lookup,[...names,['patronymic','Ивановна']])).html);
     assert.ok(narrowed.selection);
     assert.equal(narrowed.label,'Тестовая Алёна Ивановна');
+    change(state=>state.expertPayouts.push({id:'demo',owner:expert.id,name:expert.name,submission:{demo:true,at:'2025-01-20',
+      period:'2025-01',amount:900000,lines:[{title:'Пробный вебинар',appearance:'2025-01-20',quantity:1,rate:900000,amount:900000}]}}));
+    const demoPage=await request(plan,null,cookie);
+    assert.match(demoPage.html,/Демонстрационный черновик/);
+    assert.match(demoPage.html,/Осталось оплатить<\/h2><strong>3\s501,00/);
+    assert.equal((await request(plan,{expert:'demo',action:'expert-approve'},cookie)).status,400);
+    assert.equal((await request(plan,{expert:'demo',action:'expert-paid'},cookie)).status,400);
+    assert.equal((await request(plan,{expert:application.id,action:'expert-remove-demo'},cookie)).status,400);
+    assert.equal((await request(plan,{expert:'demo',action:'expert-remove-demo'},cookie)).status,303);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

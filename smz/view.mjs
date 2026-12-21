@@ -1117,8 +1117,8 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     const contract=owner?.expertProfile;
     return Boolean(contract?.number&&contract.contractDate&&contract.type&&requiredBank.every(key=>owner.requisites?.[key]));
   };
-  const status=request=>request.paid?'Оплачено':request.prepared?'Платёжка подготовлена':request.approved?'Согласовано':'На проверке';
-  const stages=['На проверке','Согласовано','Платёжка подготовлена','Оплачено'];
+  const status=request=>request.demo?'Демонстрационный черновик':request.paid?'Оплачено':request.prepared?'Платёжка подготовлена':request.approved?'Согласовано':'На проверке';
+  const stages=['На проверке','Согласовано','Платёжка подготовлена','Оплачено','Демонстрационный черновик'];
   const filter='<form method="get" action="/finance/" class="row">'+hidden('period',period)+
     select('Эксперт','expertFilter',[['','Все'],...experts.map(user=>[user.id,user.name])],expertFilter)+
     select('Готовность данных','expertReady',[['','Все'],['ready','Заполнены'],['missing','Требуют сверки']],readyFilter)+
@@ -1161,7 +1161,8 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     return [owner?getlink(invite.name,profileLink(owner)):esc(invite.name),
       request.historical?'Историческая выплата':details('Выступления · '+request.lines.length,table(['Дата','Мероприятие','Количество','За одно','Сумма'],
       request.lines.map(row=>[date(row.appearance),esc(row.title),String(row.quantity),money(row.rate),money(row.amount)]),'')),
-      money(request.amount),status(request),details('Договор, реквизиты и платёжка',payment+paymentActions(invite,owner)+details('История',trace))];
+      money(request.amount),status(request),request.demo?form(path,'expert-remove-demo','','Убрать черновик',requestKey(invite.id)):
+        details('Договор, реквизиты и платёжка',payment+paymentActions(invite,owner)+details('История',trace))];
   }),'Заявок за выбранный месяц пока нет.',true);
   const visible=requests.filter(entry=>(!expertFilter||entry.owner===expertFilter)&&(!statusFilter||status(entry.submission)===statusFilter)&&
     (!readyFilter||(readyFilter==='ready')===isReady(entry)));
@@ -1239,8 +1240,9 @@ function adminHome(state,query,showPlan=false,viewer) {
   const adPaid=commissions.reduce((sum,row)=>sum+row.paid,0);
   const adTotal=adRemaining+adPaid;
   const expertRequests=(state.expertPayouts||[]).filter(entry=>entry.submission?.period===period);
-  const expertTotal=expertRequests.reduce((sum,invite)=>sum+invite.submission.amount,0);
-  const expertPaid=expertRequests.reduce((sum,invite)=>sum+(invite.submission.paid?invite.submission.amount:0),0);
+  const actualExpertRequests=expertRequests.filter(entry=>!entry.submission.demo);
+  const expertTotal=actualExpertRequests.reduce((sum,invite)=>sum+invite.submission.amount,0);
+  const expertPaid=actualExpertRequests.reduce((sum,invite)=>sum+(invite.submission.paid?invite.submission.amount:0),0);
   const monthSetting=details('Какой месяц открывать в начале месяца',
     form('?tab=plan','payout-month-settings',
       input('Дней в начале месяца, когда по умолчанию открыт предыдущий месяц','previousPayoutMonthDays','number',
