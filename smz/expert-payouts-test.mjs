@@ -60,7 +60,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal((await request(lookup,{lastName:'Тестовая'})).status,400);
     assert.ok(!JSON.parse((await request(lookup,{lastName:'Тестовая',firstName:'Ал'})).html).selection);
     const match=JSON.parse((await request(lookup,names)).html);
-    assert.equal(match.label,'Тестовая Алёна');
+    assert.equal(match.label,'Тестовая Алёна Ивановна');
     const matching=[...names,['selection',match.selection]];
     assert.equal((await request(link,[...fields,...matching],'','https://other.example.test')).status,400);
     assert.equal((await request(link,[...fields.slice(0,3),['rate','0'],...matching])).status,400);
@@ -104,6 +104,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.ok(!ambiguous.selection);
     const narrowed=JSON.parse((await request(lookup,[...names,['patronymic','Ивановна']])).html);
     assert.ok(narrowed.selection);
+    assert.equal(narrowed.label,'Тестовая Алёна Ивановна');
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

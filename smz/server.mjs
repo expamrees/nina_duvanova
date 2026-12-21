@@ -2265,7 +2265,8 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
             const key=change(state=>state.expertSelectionKey||=code());
             const expires=Date.now()+60*60000;
             const record=expertIdentity(expert);
-            return expertJson(200,{label:[record.lastName,record.firstName].join(' '),selection:expires+'.'+expertSelection(key,expert.id,expires)});
+            return expertJson(200,{label:[record.lastName,record.firstName,record.patronymic].filter(Boolean).join(' '),
+              selection:expires+'.'+expertSelection(key,expert.id,expires)});
           }
           withThrottle(req,'expert-payout',expertNameKey(lastName+' '+firstName));
           const fields=['title','appearance','quantity','rate'].map(field=>data.getAll(field));
