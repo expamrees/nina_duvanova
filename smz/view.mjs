@@ -49,7 +49,7 @@ const expertRows=rows=>'<div data-service-components data-position-limit="6">'+
 export function renderExpertPayout(path,{sent=false,names={},rows=[],message='',entries=[]}={}) {
   const links=entries.length?'<h2>Мои заявки</h2><ul>'+entries.map(entry=>'<li><a href="'+esc(path+'document/'+entry.id+'/')+'">'+
     esc(entry.submission.lines[0]?.title||'Заявка')+' · '+esc(money(entry.submission.amount))+'</a></li>').join('')+'</ul>':'';
-  const content=sent?'<p role="status">Данные заявки сохранены. Чтобы открыть заказ и акт, войдите в кабинет или воспользуйтесь личной ссылкой организатора.</p><p><a href="'+esc(path)+'">К заявкам</a></p>':
+  const content=sent?'<p role="status">Такая заявка уже сохранена. Откройте её в браузере, из которого отправили.</p><p><a href="'+esc(path)+'">К моим заявкам</a></p>':
     '<p>Укажите проведённые мероприятия. Если выступления прошли в разных месяцах, заявка попадёт в месяц последнего выступления.</p>'+
     '<form method="post" action="'+esc(path)+'" data-expert-form><div class="grid">'+
     input('Фамилия','lastName','text',names.lastName,'required maxlength="100" autocomplete="family-name"')+
@@ -66,10 +66,16 @@ function expertPage(content) {
     '<title>Выплата гостю-эксперту</title><link rel="stylesheet" href="/smz/style.css"></head><body><main><h1>Выплата гостю-эксперту</h1>'+
     content+'</main><script src="/smz/service-components.js" defer></script></body></html>';
 }
-export function renderExpertDocuments(back,path,{access=false,entry,contracts=[],rows,orderDate,actDate,contract='',message=''}={}) {
+export function renderExpertDocuments(back,path,{access=false,entry,confirmationNeeded=false,accountDigitsRequired=false,contracts=[],rows,orderDate,actDate,contract='',message=''}={}) {
   const notice=message?'<p class="notice" role="alert">'+esc(message)+'</p>':'';
   if(access) return expertPage(notice+'<form method="post" action="'+esc(path)+'"><p>Подтвердите личную ссылку, чтобы открыть свои заявки и документы.</p>'+button('Открыть мои документы')+'</form>');
   if(!entry) return expertPage(notice+'<p><a href="'+esc(back)+'">Открыть форму заявки</a></p>');
+  if(confirmationNeeded) return expertPage('<p><a href="'+esc(back)+'">Мои заявки</a></p>'+notice+
+    block('Подтвердите данные для заказа и акта','<p>Укажите данные из своего подписанного договора.</p><form method="post" action="'+esc(path)+'">'+
+      hidden('action','confirm-contract')+input('Номер договора','contractNumber','text','','required maxlength="250"')+
+      input('Дата договора','contractDate','date','','required')+(accountDigitsRequired?
+        input('Последние четыре цифры вашего счёта','accountDigits','text','','required inputmode="numeric" pattern="[0-9]{4}" maxlength="4"'):'')+
+      button('Открыть заказ и акт')+'</form>'));
   const sub=entry.submission, doc=sub.document;
   const dates=sub.lines.map(row=>row.appearance).sort();
   const download=(kind,label)=>'<p><a href="'+esc(path+kind+'/')+'">'+esc(label)+'</a></p>';
@@ -1222,8 +1228,6 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     field('ИНН банка','bankInn')+field('Назначение из банковских реквизитов','bankReference')+field('Готовность по реестру','readiness')+
     field('Сумма из рабочей таблицы','amountHint')+'</div>','Сохранить карточку',requestKey(selected.id),true)+
     (profile.fileId?getlink('Скачать действующий договор','file/'+profile.fileId):'')+
-    details('Доступ эксперта к документам',form(path,'expert-document-invite','','Выдать личную ссылку',requestKey(selected.id))+
-      (selected.expertDocumentInvite?.expires>Date.now()?'<p>'+getlink('Ссылка для эксперта','expert-payout/access/'+selected.expertDocumentInvite.token+'/')+'</p>':''))+
     ((profile.history||[]).length?details('История договоров',table(['Номер','Дата','Окончание','Документ'],profile.history.map(contract=>[
       esc(contract.number),date(contract.contractDate),date(contract.ends),contract.fileId?getlink('Скачать','file/'+contract.fileId):'—']))):'')+
     details('Учесть ранее проведённую выплату',form(path,'expert-history-paid',fieldAmount('Сумма перевода, ₽')+

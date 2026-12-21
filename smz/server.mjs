@@ -613,10 +613,13 @@ const sessionCookie = (token,age = 31536000) => 'panel_session='+token+'; Path=/
 const tokenFor = req => req.headers.cookie?.match(/(?:^|;\s*)panel_session=([A-Za-z0-9_-]+)/)?.[1] ||
   req.headers.cookie?.match(/(?:^|;\s*)smz_session=([A-Za-z0-9_-]+)/)?.[1] || '';
 const expertCookie=req=>req.headers.cookie?.match(/(?:^|;\s*)expert_documents=([A-Za-z0-9_-]+)/)?.[1]||'';
+const expertBrowser=req=>req.headers.cookie?.match(/(?:^|;\s*)expert_case=([A-Za-z0-9_-]{32})(?:;|$)/)?.[1]||'';
+const expertBrowserOwns=(entry,req)=>Boolean(entry.browserExpires>Date.now()&&expertBrowser(req)&&entry.browserKey===digest(expertBrowser(req)));
 function verifiedExpert(state,req) {
   const cookie=expertCookie(req);
   const binding=cookie&&(state.expertDocumentSessions||[]).find(entry=>entry.key===digest(cookie)&&entry.expires>Date.now());
-  const expert=state.users.find(user=>user.id===binding?.owner)||userFor(state,tokenFor(req));
+  const signedIn=userFor(state,tokenFor(req));
+  const expert=state.users.find(user=>user.id===binding?.owner)||(signedIn?.password?signedIn:null);
   return expert&&canApplyAsExpert(expert)?expert:null;
 }
 const sessionFor = (state,token) => state.sessions.find(item => item.key===digest(token) && item.expires>Date.now());
@@ -669,16 +672,10 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
-  if(['expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-document-invite','expert-demo-document'].includes(action)) {
+  if(['expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-demo-document'].includes(action)) {
     need(admin,'Выплаты гостям-экспертам ведёт администратор');
     const period=get('period',7);
     const planLocation='?tab=plan'+(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)?'&period='+period:'');
-    if(action==='expert-document-invite') {
-      const owner=state.users.find(entry=>entry.id===get('expert'));
-      need(owner&&canApplyAsExpert(owner),'Выберите активный профиль эксперта');
-      owner.expertDocumentInvite={token:code(),expires:Date.now()+7*86400000,by:user.id};
-      return {location:planLocation+'&expertProfile='+owner.id};
-    }
     if(action==='expert-import-preview'||action==='expert-import') {
       // Import previews are tied to the administrator and expire before they can be applied.
       const previews=state.expertImportPreviews||={};
@@ -2373,12 +2370,19 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
             return redirect(expertPath,{'Set-Cookie':'expert_documents='+token+'; Path='+expertPath+'; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':'')});
           }
           const [,requestId,download]=expertDocument;
-          const find=(state,owner)=>owner&&(state.expertPayouts||[]).find(entry=>entry.id===requestId&&entry.owner===owner.id&&entry.submission.selfService);
-          const state=read(), owner=verifiedExpert(state,req), entry=find(state,owner);
-          if(!entry) return pageFor(404,{message:'Для документов нужен доступ эксперта. Запросите личную ссылку у организатора'});
+          const find=(state,owner)=>(state.expertPayouts||[]).find(entry=>entry.id===requestId&&entry.submission.selfService&&
+            (owner?entry.owner===owner.id:expertBrowserOwns(entry,req)));
+          const state=read(), verified=verifiedExpert(state,req), entry=find(state,verified);
+          const owner=entry&&state.users.find(user=>user.id===entry.owner&&canApplyAsExpert(user));
+          if(!entry||!owner) return pageFor(404,{message:'Откройте свои заявки в браузере, в котором вы их отправили'});
           const sub=entry.submission;
+          const allowedContracts=(current,actor,accountVerified)=>expertDocumentContracts(actor,current.submission.lines)
+            .filter(contract=>accountVerified||expertContractKey(contract)===current.confirmedContract);
+          const accountVerified=verified?.id===owner.id;
+          const proved=accountVerified||Boolean(entry.confirmedContract);
           if(download) {
             if(req.method!=='GET') return reply(405,'','text/plain',{Allow:'GET',...pageHeaders});
+            if(!proved) return reply(404,'Документ недоступен','text/plain',pageHeaders);
             const id=({draft:sub.document?.file,signed:sub.expertSignature?.file,final:sub.finalSignature?.file})[download];
             const file=id&&state.files.find(item=>item.id===id);
             const stored=file&&db.prepare('SELECT bytes FROM files WHERE id=?').get(id);
@@ -2386,19 +2390,35 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
             return reply(200,Buffer.from(stored.bytes),'application/pdf',{...pageHeaders,'Content-Disposition':
               "attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()]/g,char=>'%'+char.charCodeAt(0).toString(16))});
           }
-          const model=(current,expert)=>({entry:current,contracts:expertDocumentContracts(expert,current.submission.lines).map(contract=>({
+          const model=(current,expert)=>({entry:current,confirmationNeeded:!(accountVerified||current.confirmedContract),
+            accountDigitsRequired:/^\d{20}$/.test(expert.requisites?.account||''),
+            contracts:allowedContracts(current,expert,accountVerified).map(contract=>({
             key:expertContractKey(contract),number:contract.number,date:contract.contractDate,type:contract.type,
           }))});
           if(req.method==='GET') return pageFor(200,model(entry,owner));
           need(req.method==='POST'&&req.headers.origin===origin,'Откройте комплект и отправьте форму из этого окна');
           const {data,upload}=await payload(req);
+          if(text(data,'action')==='confirm-contract') withThrottle(req,'expert-contract-proof',owner.id);
           try {
             change(working=>{
-              const actor=verifiedExpert(working,req), request=find(working,actor);
-              need(request,'Доступ к комплекту изменился');
+              const verified=verifiedExpert(working,req), request=find(working,verified);
+              const actor=request&&working.users.find(user=>user.id===request.owner&&canApplyAsExpert(user));
+              need(request&&actor,'Доступ к комплекту изменился');
               const submission=request.submission;
               need(!submission.paid&&!submission.expertSignature,'Комплект уже передан на оплату');
               const action=text(data,'action');
+              const accountVerified=verified?.id===actor.id;
+              if(action==='confirm-contract') {
+                const number=text(data,'contractNumber',250), date=text(data,'contractDate',10);
+                const bank=actor.requisites?.account||'';
+                const matches=expertDocumentContracts(actor,submission.lines).filter(contract=>
+                  expertNameKey(contract.number)===expertNameKey(number)&&contract.contractDate===date);
+                need(matches.length===1&&(!/^\d{20}$/.test(bank)||bank.slice(-4)===text(data,'accountDigits',5)),
+                  'Сверьте номер и дату договора и последние четыре цифры счёта, если это поле показано');
+                request.confirmedContract=expertContractKey(matches[0]);
+                return;
+              }
+              need(accountVerified||request.confirmedContract,'Подтвердите данные договора перед формированием документов');
               if(action==='generate') {
                 const lines=parseExpertLines(expertRowsFromForm(data));
                 const period=lines.map(row=>row.appearance).sort().at(-1).slice(0,7);
@@ -2409,7 +2429,10 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
                 need(!working.expertPayouts.some(other=>other.id!==request.id&&other.owner===actor.id&&other.fingerprint===fingerprint),
                   'Такие позиции уже указаны в другой заявке');
                 request.fingerprint=fingerprint;
-                makeExpertDocument(working,request,actor,text(data,'contract'),text(data,'orderDate',10),text(data,'actDate',10));
+                const selected=text(data,'contract');
+                need(allowedContracts(request,actor,accountVerified).some(offer=>expertContractKey(offer)===selected),
+                  'Проверьте договор и фактические даты позиций. При необходимости подайте отдельную заявку');
+                makeExpertDocument(working,request,actor,selected,text(data,'orderDate',10),text(data,'actDate',10));
               } else {
                 const doc=submission.document;
                 need(action==='sign'&&doc&&text(data,'version')===doc.version,'Сначала сформируйте и проверьте актуальный комплект');
@@ -2442,7 +2465,8 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         if(lookup&&req.method!=='POST') return reply(405,'','text/plain',{Allow:'POST',...expertHeaders});
         if(req.method==='GET') {
           const state=read(), expert=verifiedExpert(state,req);
-          const entries=expert?(state.expertPayouts||[]).filter(entry=>entry.owner===expert.id&&entry.submission.selfService).slice().reverse():[];
+          const entries=(state.expertPayouts||[]).filter(entry=>entry.submission.selfService&&
+            (expert?entry.owner===expert.id:expertBrowserOwns(entry,req))).slice().reverse();
           return expertPage(200,{sent:url.searchParams.get('sent')==='1',entries});
         }
         if(req.method!=='POST') return reply(405,'','text/plain',{Allow:'GET, POST',...expertHeaders});
@@ -2479,6 +2503,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
           withThrottle(req,'expert-payout',expertNameKey(lastName+' '+firstName));
           rows=expertRowsFromForm(data);
           const lines=parseExpertLines(rows);
+          let browserToken=expertBrowser(req)||code();
           const target=change(state=>{
             const matches=select(state);
             need(matches.length===1,'Проверьте имя и фамилию или свяжитесь с организатором');
@@ -2490,16 +2515,20 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
             need(state.expertSelectionKey&&Number.isSafeInteger(expires)&&expires>now&&expires<=now+60*60000&&
               expertSelection(state.expertSelectionKey,expert.id,expires)===signature,'Выберите эксперта в списке ещё раз');
             const requests=state.expertPayouts||=[];
+            if(requests.some(entry=>entry.owner!==expert.id&&expertBrowserOwns(entry,req))) browserToken=code();
             const fingerprint=digest(JSON.stringify(lines.map(line=>JSON.stringify(line)).sort()));
             let entry=requests.find(entry=>entry.owner===expert.id&&entry.fingerprint===fingerprint);
             if(!entry) {
-              entry={id:id(),owner:expert.id,name:expert.name,fingerprint,submission:{at:stamp(),selfService:true,
+              entry={id:id(),owner:expert.id,name:expert.name,fingerprint,browserKey:digest(browserToken),browserExpires:Date.now()+90*86400000,
+                submission:{at:stamp(),selfService:true,
                 period:lines.map(row=>row.appearance).sort().at(-1).slice(0,7),lines,amount:lines.reduce((sum,row)=>sum+row.amount,0)}};
               requests.push(entry);
             }
-            return entry.submission.selfService&&verified?.id===expert.id?expertPath+'document/'+entry.id+'/':expertPath+'?sent=1';
+            return entry.submission.selfService&&(verified?.id===expert.id||entry.browserKey===digest(browserToken)&&entry.browserExpires>Date.now())?
+              expertPath+'document/'+entry.id+'/':expertPath+'?sent=1';
           });
-          return reply(303,'','text/plain',{Location:target,...expertHeaders});
+          return reply(303,'','text/plain',{Location:target,...expertHeaders,'Set-Cookie':'expert_case='+browserToken+
+            '; Path='+expertPath+'; HttpOnly; SameSite=Strict; Max-Age=7776000'+(secure?'; Secure':'')});
         } catch(error) {
           if(!(error instanceof Rejection)) throw error;
           if(lookup) return expertJson(400,{message:error.message});
