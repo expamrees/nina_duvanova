@@ -1,0 +1,24 @@
+name: Fincontrol
+
+on:
+  pull_request:
+    paths:
+      - 'smz/**'
+      - 'projects/fincontrol/**'
+      - '.github/workflows/fincontrol.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  expert-payouts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-reportlab fonts-dejavu-core
+      - run: node --test smz/expert-payouts-test.mjs
+        env:
+          SMZ_PDF_PYTHON: /usr/bin/python3

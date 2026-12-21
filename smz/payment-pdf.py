@@ -75,6 +75,7 @@ def main():
     flat = document.get('flatServices')
     shared = document.get('sharedPeriod')
     author_order = document['contract'].get('type') == 'author'
+    dated_entries = document.get('datedEntries', False)
     def amount(value):
         return f"{value // 100:,}".replace(',', ' ') if flat and value % 100 == 0 else number(value)
 
@@ -137,6 +138,8 @@ def main():
                 entry_title = component['title']
                 if component.get('careDetails'):
                     entry_title += '\n' + '\n'.join('• ' + item for item in component['careDetails'])
+                if dated_entries:
+                    entry_title += '\nДата: ' + date(service['start'])
                 entries.append({**component, 'title': entry_title, 'period': period})
                 for material in component.get('careMaterials', []):
                     work_entries.append({'title': material, 'period': period, 'amount': 0, 'includedInBundle': True,
@@ -181,9 +184,11 @@ def main():
         add(act_title if act else order, title)
         if act:
             add(f'к Заказу №{document["number"]} от {order_date} г.')
-        if not act or not author_order:
+        if not act or not author_order or dated_entries:
             contract_label = 'авторского заказа' if author_order else 'возмездного оказания услуг'
-            add(f'к Договору {contract_label} от {contract_date} г.')
+            contract_number = document['contract'].get('number', '')
+            number_label = f' №{contract_number}' if contract_number and contract_number != contract_date else ''
+            add(f'к Договору {contract_label}{number_label} от {contract_date} г.')
         add(f'Заказчик: {customer}')
         performer_label = 'Автор' if author_order else 'Исполнитель'
         add(f'{performer_label}: {performer}')

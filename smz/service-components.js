@@ -1,3 +1,54 @@
+for (const form of document.querySelectorAll('[data-expert-form]')) {
+  const {lastName,firstName,patronymic,selection}=form.elements;
+  const extra=form.querySelector('[data-expert-patronymic]');
+  const choice=form.querySelector('[data-expert-choice]');
+  const status=form.querySelector('[data-expert-status]');
+  const submit=form.querySelector('[data-expert-submit]');
+  let timer;
+  let active;
+  function reset() {
+    active?.abort();
+    clearTimeout(timer);
+    selection.replaceChildren(new Option('Выберите себя',''));
+    choice.hidden=true;
+    submit.disabled=true;
+    status.textContent='';
+  }
+  function schedule(clearPatronymic=false) {
+    reset();
+    if(clearPatronymic) {
+      patronymic.value='';
+      extra.hidden=true;
+    }
+    const last=lastName.value.trim(), first=firstName.value.trim();
+    if(!last||!first||(document.activeElement===patronymic&&!patronymic.value.trim())) return;
+    timer=setTimeout(async()=>{
+      const request=new AbortController();
+      active=request;
+      const body=new URLSearchParams({lastName:last,firstName:first,patronymic:patronymic.value.trim()});
+      try {
+        const response=await fetch(form.action+'lookup/',{method:'POST',body,signal:request.signal});
+        const result=await response.json();
+        if(request.signal.aborted) return;
+        if(result.patronymic) {
+          extra.hidden=false;
+          status.textContent='Введите отчество полностью';
+        } else if(result.selection) {
+          selection.add(new Option(result.label,result.selection));
+          choice.hidden=false;
+        } else status.textContent=result.message||'Повторите поиск эксперта';
+      } catch(error) {
+        if(error.name!=='AbortError') status.textContent='Поиск временно недоступен. Повторите попытку';
+      }
+    },650);
+  }
+  lastName.addEventListener('input',()=>schedule(true));
+  firstName.addEventListener('input',()=>schedule(true));
+  patronymic.addEventListener('input',()=>schedule());
+  selection.addEventListener('change',()=>{submit.disabled=!selection.value;});
+  schedule();
+}
+
 for (const details of document.querySelectorAll('[data-service-components]')) {
   const list = details.querySelector('[data-component-list]');
   const template = details.querySelector('template');
