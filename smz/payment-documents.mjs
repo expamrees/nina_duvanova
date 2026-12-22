@@ -285,7 +285,7 @@ export function paymentPurpose(document) {
 export function paymentDocumentName(document, suffix='') {
   const name=document.contractorName||personalContractName(document.requisites.fullName);
   const surname=name.lastName.replace(/[^\p{L}\p{M}\s’'-]/gu,'').trim()||'Исполнитель';
-  return `Заказ и акт №${document.number} — ${surname} — ${contractDate(document.createdDate)}${suffix}.pdf`;
+  return `${document.kind==='expertAct'?'Акт оказанных услуг':'Заказ и акт'} №${document.number} — ${surname} — ${contractDate(document.createdDate)}${suffix}.pdf`;
 }
 export function renderPaymentPdf(document) {
   const renderer=fileURLToPath(new URL('./payment-pdf.py',import.meta.url));

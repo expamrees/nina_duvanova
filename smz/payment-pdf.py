@@ -47,6 +47,84 @@ def renewal_pdf(document, body, title):
                       title='Соглашение о пролонгации договора').build(story)
 
 
+def expert_act(doc):
+    from io import BytesIO
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen.canvas import Canvas
+
+    def long_date(iso):
+        y, m, day = iso.split('-')
+        months = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+        return f'«{day}» {months[int(m)-1]} {y} г.'
+
+    def txt(value, size=11, align=0):
+        style = ParagraphStyle('Act', fontName='Contract', fontSize=size, leading=size*1.22,
+                               alignment=align, spaceAfter=4, splitLongWords=True)
+        return Paragraph(escape(str(value)), style)
+
+    def grid(rows, widths, style=(), repeat=0):
+        return LongTable(rows, colWidths=widths, repeatRows=repeat, style=[
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LEFTPADDING', (0, 0), (-1, -1), 4),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 4), *style])
+
+    contract = doc['contract']
+    when = long_date(doc['actDate'])
+    name = doc['requisites']['fullName']
+    pages = [txt('Приложение № 1', 12), txt('к договору № '+contract['number'], 12),
+             txt('от '+long_date(contract['date']), 12), Spacer(1, 7),
+             txt('Акт оказанных услуг № '+str(doc['number']), 17, 1),
+             grid([[txt('г. Санкт-Петербург'), txt(when, 11, 2)]], [290, 224]),
+             grid([[txt('Заказчик:'), txt(doc['contract']['customer'].replace('ИП ', 'Индивидуальный предприниматель ', 1))],
+                   [txt('Исполнитель:'), txt(name)]], [100, 414]),
+             txt('Составили настоящий Акт о нижеследующем.'),
+             txt('1. Исполнитель оказал предусмотренные Договором услуги в указанном ниже объеме.')]
+    rows = [[txt('№', 10), txt('Дата, тема и фактическая продолжительность Мероприятия; созданные Материалы и записи, наименования файлов или ссылки', 10), txt('Стоимость, руб.', 10)]]
+    for i, row in enumerate(doc['services'], 1):
+        info = [date(row['appearance']), row.get('format'), row['title'],
+                (str(row['duration'])+' мин') if row.get('duration') else '',
+                row.get('recording'), row.get('materials')]
+        rows.append([txt(i, 10), txt(' · '.join(filter(None, info)), 10), txt(number(row['amount']), 10, 2)])
+    while len(rows) < 4:
+        rows.append([txt(len(rows), 10), '', ''])
+    pages.extend([grid(rows, [30, 365, 90], [('GRID', (0, 0), (-1, -1), .5, colors.black)], 1), Spacer(1, 8)])
+    vat = doc['services'][0].get('vat') or '__________'
+    pages.append(KeepTogether([
+        txt('2. Общая стоимость принятых услуг составляет '+number(doc['total'])+' руб.'),
+        txt('3. НДС, включенный в стоимость, либо основание освобождения от НДС — '+vat.rstrip('.')+'.'),
+        txt('4. Услуги и переданные Исполнителем Материалы и записи приняты Заказчиком. Акт подтверждает передачу Результатов и состоявшийся переход к Заказчику исключительных авторских и смежных прав в предусмотренном Договором объеме.'),
+        txt('5. Замечания Заказчика и согласованные сроки устранения недостатков ______________________________.'), Spacer(1, 7),
+        grid([[txt('Заказчик:'), '', txt('Исполнитель:')],
+              [txt(doc['contract']['customer']), '', txt(name)],
+              [Spacer(1, 26), '', ''], [txt(when), '', txt(when)]], [243, 28, 243],
+             [('LINEABOVE', (0, 3), (0, 3), .5, colors.black),
+              ('LINEABOVE', (2, 3), (2, 3), .5, colors.black)])]))
+
+    class ActCanvas(Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.states = []
+
+        def showPage(self):
+            self.states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            for state in self.states:
+                self.__dict__.update(state)
+                self.setFont('Contract', 9)
+                self.drawRightString(555, 812, 'Конфиденциально')
+                self.drawRightString(555, 24, f'С. {self._pageNumber} из {len(self.states)}')
+                if doc.get('testRun'):
+                    self.drawString(40, 24, 'ДЕМО · НЕ ДЛЯ ПОДПИСАНИЯ')
+                super().showPage()
+            super().save()
+
+    buf = BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, topMargin=43, bottomMargin=43, leftMargin=34, rightMargin=34,
+                      title=doc.get('fileName', 'Акт оказанных услуг')).build(pages, canvasmaker=ActCanvas)
+    sys.stdout.buffer.write(buf.getvalue())
+
+
 def main():
     document = json.load(sys.stdin.buffer)
     basename = 'times.ttf' if os.name == 'nt' else 'DejaVuSerif.ttf'
@@ -54,6 +132,8 @@ def main():
     pdfmetrics.registerFont(TTFont('Contract', os.environ.get('SMZ_PDF_FONT') or str(folder / basename)))
     body = ParagraphStyle('Body', fontName='Contract', fontSize=10, leading=15, spaceAfter=9)
     title = ParagraphStyle('Title', parent=body, fontSize=15, leading=20, alignment=1)
+    if document.get('kind') == 'expertAct':
+        return expert_act(document)
     if document.get('kind') == 'renewal':
         renewal_pdf(document, body, title)
         return
