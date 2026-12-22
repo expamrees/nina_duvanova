@@ -165,26 +165,31 @@ function expertDocumentContracts(owner,lines) {
 function parseExpertLines(rows) {
   const today=moscowToday();
   let total=0;
-  return rows.map(([title,appearance,rate,duration,format,recording,materials,vat],index)=>{
+  return rows.map(([title,appearance,rate,duration,format,materials],index)=>{
     const label='Мероприятие '+(index+1)+'. ';
     need(title&&title.length<=240,label+'Укажите тему (до 240 символов)');
     need(clean(appearance)&&appearance<=today,label+'Укажите фактическую дату');
     need(/^[1-9]\d{0,3}$/.test(duration)&&Number(duration)<=1440,label+'Укажите длительность от 1 до 1440 минут');
     need(['Прямой эфир','Видеоурок','Встреча'].includes(format),label+'Выберите формат');
-    need(['Запись передана','Запись у заказчика','Без записи'].includes(recording),label+'Уточните статус записи');
-    need(materials.length<=500,label+'Сократите сведения о материалах до 500 символов');
-    need(vat&&vat.length<=200,'Укажите основание освобождения от НДС');
+    need(materials.length<=2000,label+'Сократите ссылки до 2000 символов или укажите ссылку на папку');
+    const links=materials.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+    for(const link of links) {
+      const target=URL.canParse(link)?new URL(link):null;
+      need(/^https?:\/\/[^\s<>]+$/iu.test(link)&&target?.hostname&&!target.username&&!target.password,
+        label+'Укажите полную ссылку на дополнительный материал с https:// или http://. Каждую ссылку начните с новой строки');
+    }
     const amount=trafficMoney(rate,label+'Стоимость');
     total+=amount;
     need(amount>0&&amount<=1000000000000&&Number.isSafeInteger(total),label+'Проверьте стоимость');
-    return {title,appearance,quantity:1,rate:amount,amount,duration:Number(duration),format,recording,materials,vat};
+    return {title,appearance,quantity:1,rate:amount,amount,duration:Number(duration),format,recording:'Запись у заказчика',materials:links.join('\n')};
   });
 }
 function expertRowsFromForm(data) {
-  const fields=['title','appearance','rate','duration','format','recording','materials'].map(field=>data.getAll(field));
+  const fields=['title','appearance','rate','duration','format','materials'].map(field=>data.getAll(field));
   const count=fields[0].length;
+  if(!fields.at(-1).length) fields[fields.length-1]=Array(count).fill('');
   need(count>0&&fields.every(values=>values.length===count),'Заполните все поля мероприятия. Если форма устарела, обновите страницу');
-  return fields[0].map((_,index)=>[...fields.map(values=>values[index].trim()),(data.get('vat')||'').trim()]);
+  return fields[0].map((_,index)=>fields.map(values=>values[index].trim()));
 }
 function nextExpertNumber(state) {
   const used=state.users.flatMap(user=>[user.expertProfile,{number:user.expertReservedNumber},...(user.expertProfile?.history||[])])
@@ -205,7 +210,7 @@ function makeExpertDocument(state,request,owner,contractKey,{demo=false}={}) {
   const identity=expertIdentity(owner);
   const legalName=demo?[identity.lastName,identity.firstName,identity.patronymic].filter(Boolean).join(' '):(owner.requisites?.fullName||'');
   need(legalName,'Попросите организатора заполнить ФИО по договору');
-  const version=workFingerprint(lines,["expertAct-v1",expertContractKey(contract),actDate,legalName,paymentTemplateVersion]);
+  const version=workFingerprint(lines,["expertAct-v2",expertContractKey(contract),actDate,legalName,paymentTemplateVersion]);
   if(submission.document?.version===version) return;
   const previous=submission.document;
   const numbered=previous||submission.documentHistory?.at(-1);

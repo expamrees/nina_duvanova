@@ -54,13 +54,15 @@ test('expert profile matching, submission, review and payment',async()=>{
     const guest=await request(link);
     assert.equal(guest.status,200);
     assert.match(guest.html,/Добавить мероприятие/);
+    assert.doesNotMatch(guest.html,/name="(?:recording|vat)"|НДС/);
+    assert.match(guest.html,/Есть дополнительные материалы/);
     assert.match(guest.html,/name="lastName"/);
     assert.equal(guest.headers['Referrer-Policy'],'same-origin');
     assert.doesNotMatch(guest.html,/Тестовая|00000000000000000001/);
     const fields=[['title','Методические материалы занятия по йоге'],['appearance','2025-01-15'],['rate','3001'],
       ['title','Сценарий вебинара <Дыхание и движение>'],['appearance','2025-01-20'],['rate','500'],['duration','90'],['duration','45'],
-      ['format','Прямой эфир'],['format','Видеоурок'],['recording','Запись у заказчика'],['recording','Запись передана'],
-      ['materials',''],['materials','Урок.pdf'],['vat','Применение НПД']];
+      ['format','Прямой эфир'],['format','Видеоурок'],
+      ['materials',''],['materials','https://example.org/slides.pdf\nhttps://example.org/more?a=1&b=2']];
     const names=[['lastName','ТЕСТОВАЯ'],['firstName','Алена']];
     const lookup=link+'lookup/';
     assert.equal((await request(lookup,{lastName:'Тестовая'})).status,400);
@@ -73,6 +75,9 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.match((await request(link,[...fields,['lastName','Другая'],['firstName','Анна']])).html,/Проверьте имя и фамилию/);
     assert.equal((await request(link,[...fields,...names,['selection','bad']])).status,400);
     assert.ok(!read().expertPayouts?.length);
+    const invalid=await request(link,[...fields.map(([k,v])=>[k,k==='materials'&&v?'слайды.pdf':v]),...matching]);
+    assert.equal(invalid.status,400);
+    assert.match(invalid.html,/Мероприятие 2.*полную ссылку/);
     const submitted=await request(link,[...fields,...matching]);
     assert.equal(submitted.status,303);
     const firstCookie=submitted.headers['Set-Cookie'].split(';')[0];
@@ -93,8 +98,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal((await request(plan,{...statusForm,action:'expert-approve'},cookie)).status,400);
     const secondFields=[['title','Сценарий танцевального урока'],['appearance','2025-01-16'],['rate','2500'],
       ['title','Комплект карточек для разминки'],['appearance','2025-01-19'],['rate','3000'],['duration','90'],['duration','45'],
-      ['format','Прямой эфир'],['format','Видеоурок'],['recording','Запись у заказчика'],['recording','Запись передана'],
-      ['materials',''],['materials','Урок.pdf'],['vat','Применение НПД']];
+      ['format','Прямой эфир'],['format','Видеоурок']];
     const secondNames=[['lastName',secondProfile.lastName],['firstName',secondProfile.firstName]];
     const secondOption=JSON.parse((await request(lookup,secondNames)).html);
     const secondSubmission=await request(link,[...secondFields,...secondNames,['selection',secondOption.selection]]);
@@ -129,6 +133,9 @@ test('expert profile matching, submission, review and payment',async()=>{
       assert.notEqual(current().document.actDate,'2025-01-20');
       assert.equal(current().document.actDate,current().document.createdDate);
       assert.equal(current().lines[1].duration,45);
+      assert.equal(current().lines[1].recording,'Запись у заказчика');
+      assert.equal(current().lines[1].materials,returnOnce?'https://example.org/slides.pdf\nhttps://example.org/more?a=1&b=2':'');
+      assert.doesNotMatch(preview.html,/name="(?:recording|vat)"|НДС/);
       assert.doesNotMatch(preview.html,/Дата заказа|Сформировать заказ/);
       const fileId=current().document.file;
       assert.equal((await request(page,params,session)).status,303);
@@ -203,8 +210,8 @@ test('expert profile matching, submission, review and payment',async()=>{
     const identity={lastName:fresh.lastName,firstName:fresh.firstName};
     const pick=JSON.parse((await request(lookup,identity)).html);
     const many=Array.from({length:9},(_,i)=>[['title','Эфир '+i],['appearance','2025-01-16'],['rate','1000'],
-      ['duration','40'],['format','Прямой эфир'],['recording','Запись передана'],['materials','']]).flat();
-    const payload=[...many,['vat','Применение НПД'],...Object.entries(identity),['selection',pick.selection]];
+      ['duration','40'],['format','Прямой эфир'],['materials','']]).flat();
+    const payload=[...many,...Object.entries(identity),['selection',pick.selection]];
     assert.equal((await request(link,payload.map(([k,v])=>[k,k==='duration'?'0':v]))).status,400);
     assert.ok(!person().expertReservedNumber);
     assert.equal((await request(link,payload)).status,303);

@@ -82,15 +82,14 @@ def expert_act(doc):
     for i, row in enumerate(doc['services'], 1):
         info = [date(row['appearance']), row.get('format'), row['title'],
                 (str(row['duration'])+' мин') if row.get('duration') else '',
-                row.get('recording'), row.get('materials')]
+                row.get('recording'), *row.get('materials', '').splitlines()]
         rows.append([txt(i, 10), txt(' · '.join(filter(None, info)), 10), txt(number(row['amount']), 10, 2)])
     while len(rows) < 4:
         rows.append([txt(len(rows), 10), '', ''])
     pages.extend([grid(rows, [30, 365, 90], [('GRID', (0, 0), (-1, -1), .5, colors.black)], 1), Spacer(1, 8)])
-    vat = doc['services'][0].get('vat') or '__________'
     pages.append(KeepTogether([
         txt('2. Общая стоимость принятых услуг составляет '+number(doc['total'])+' руб.'),
-        txt('3. НДС, включенный в стоимость, либо основание освобождения от НДС — '+vat.rstrip('.')+'.'),
+        txt('3. НДС, включенный в стоимость, либо основание освобождения от НДС — НДС не облагается.'),
         txt('4. Услуги и переданные Исполнителем Материалы и записи приняты Заказчиком. Акт подтверждает передачу Результатов и состоявшийся переход к Заказчику исключительных авторских и смежных прав в предусмотренном Договором объеме.'),
         txt('5. Замечания Заказчика и согласованные сроки устранения недостатков ______________________________.'), Spacer(1, 7),
         grid([[txt('Заказчик:'), '', txt('Исполнитель:')],

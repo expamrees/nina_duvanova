@@ -37,20 +37,19 @@ const details=(title,body)=>'<details><summary>'+esc(title)+'</summary>'+body+'<
 const completedStep=(title,body)=>'<details class="completed-step"><summary>'+esc(title)+'</summary>'+body+'</details>';
 const form=(query,action,fields,label,more='',upload=false,submitAttributes='')=>'<form method="post" action="'+route+esc(query)+'"'+(upload?' enctype="multipart/form-data"':'')+'>'+hidden('action',action)+more+(fields?'<div class="fields">'+fields+'</div>':'')+button(label,!fields,submitAttributes)+'</form>';
 const table=(headers,rows,empty='Пока здесь пусто.',responsive=false)=>rows.length?'<div class="table"><table><thead><tr>'+headers.map(label=>'<th>'+esc(label)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>'<td'+(responsive?' data-label="'+esc(headers[index])+'"':'')+'>'+(responsive?'<span>'+cell+'</span>':cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="muted">'+esc(empty)+'</p>';
-const expertFields=([title,appearance,rate,duration,format,recording,materials]=[],removable=false)=>'<fieldset class="card" data-service-component><legend>Мероприятие</legend>'+
+const expertFields=([title,appearance,rate,duration,format,materials]=[],removable=false)=>'<fieldset class="card" data-service-component><legend>Мероприятие</legend>'+
   input('Тема','title','text',title,'required maxlength="240"')+
   '<div class="grid">'+select('Формат','format',['Прямой эфир','Видеоурок','Встреча'].map(x=>[x,x]),format)+
   input('Дата мероприятия','appearance','date',appearance,'required max="'+moscowToday()+'"')+
   input('Фактическая длительность, мин','duration','number',duration,'required min="1" max="1440" step="1"')+
   input('Стоимость мероприятия, ₽','rate','text',rate,'required inputmode="decimal" maxlength="24"')+'</div>'+
-  select('Запись','recording',[['','Выберите вариант'],...['Запись передана','Запись у заказчика','Без записи'].map(x=>[x,x])],recording)+
-  '<details'+(materials?' open':'')+'><summary>Материалы и ссылки (если есть)</summary>'+
-  area('Укажите материалы, названия файлов или ссылки','materials',materials,'maxlength="500"')+'</details>'+
+  '<details'+(materials?' open':'')+'><summary>Есть дополнительные материалы</summary>'+
+  '<p>Если вы передаёте презентацию, памятку или отдельную запись, добавьте ссылку на каждый материал. Запись самого мероприятия передаётся автоматически.</p>'+
+  area('Ссылки на дополнительные материалы (по одной в строке)','materials',materials,'maxlength="2000" placeholder="https://…"')+'</details>'+
   (removable?button('Убрать мероприятие',true,'type="button" data-remove-component'):'')+'</fieldset>';
 const expertRows=rows=>'<div data-service-components data-position-limit="Infinity">'+
   '<div data-component-list>'+(rows.length?rows:[undefined]).map((row,index)=>expertFields(row,index>0)).join('')+'</div>'+
-  '<template>'+expertFields(undefined,true)+'</template>'+button('Добавить мероприятие',true,'type="button" data-add-component')+'</div>'+
-  input('Основание освобождения от НДС по договору','vat','text',rows[0]?.[7]||'','required maxlength="200" placeholder="Например, применение НПД"');
+  '<template>'+expertFields(undefined,true)+'</template>'+button('Добавить мероприятие',true,'type="button" data-add-component')+'</div>';
 export function renderExpertPayout(path,{sent=false,names={},rows=[],message='',entries=[]}={}) {
   const links=entries.length?'<h2>Мои заявки</h2><ul>'+entries.map(entry=>'<li><a href="'+esc(path+'document/'+entry.id+'/')+'">'+
     esc(entry.submission.lines[0]?.title||'Заявка')+' · '+esc(money(entry.submission.amount))+'</a></li>').join('')+'</ul>':'';
@@ -94,7 +93,7 @@ export function renderExpertDocuments(back,path,{access=false,entry,awaitingCont
     (options.length?select('Договор','contract',options,contract||doc?.contractKey||options[0][0]):
       '<p class="notice">Для этих дат отсутствует подходящий договор. Уточните даты или свяжитесь с организатором.</p>')+
     '<p>Дата акта и даты под подписями — '+contractDate(moscowToday())+'.</p>'+
-    expertRows(rows||sub.lines.map(row=>[row.title,row.appearance,String(row.amount/100),row.duration,row.format,row.recording,row.materials,row.vat]))+
+    expertRows(rows||sub.lines.map(row=>[row.title,row.appearance,String(row.amount/100),row.duration,row.format,row.materials]))+
     '<p>'+button('Сформировать акт')+'</p></form>';
   const sign=doc&&!sub.expertSignature?'<form method="post" enctype="multipart/form-data" action="'+esc(path)+'">'+
     hidden('action','sign')+hidden('version',doc.version)+input('Подписанный акт, PDF','file','file','','required accept=".pdf"')+
