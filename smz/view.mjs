@@ -1,3 +1,4 @@
+import {workWindow,windowIssue} from './payment-documents.mjs';
 
 import {digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
 import {analyticsPage} from './analytics-view.mjs';
@@ -330,7 +331,7 @@ function casePage(state,user,item) {
     const documents=fileList(files)+(admin&&!item.contractorFirst?upload(query,Object.entries(types).filter(([key])=>!['contract','generated-act'].includes(key)),key):
       admin&&['payment','prepared'].includes(item.status)?upload(query,[['payment','Платёжка']],key):'');
     html+=item.contractorFirst?details('Все документы расчёта',documents):block('Документы расчёта',documents);
-    html+=paymentAttachments(state,item);
+    html+=adminWorkLinks(state,user,item)+paymentAttachments(state,item);
   }
   if(user.role==='admin'&&item.paymentRevisions?.some(revision=>revision.files?.length)) {
     html+=details('Предыдущие комплекты',fileList(item.paymentRevisions.flatMap(revision=>revision.files||[])));
@@ -368,7 +369,7 @@ function casePage(state,user,item) {
       (readyRows?details('Изменить детализацию',editor):editor)+
       contractPeriodSummary(contract)+
       (contract?.ends?details('Уточнить фактический период',form(query,'save-transition-period',
-        workDateInputs(contract,period?.start,period?.end),'Сохранить период',key)):''));
+        workDateInputs(contract,period?.start,period?.end,true,workWindow(state,item)),'Сохранить период',key)):''));
   } else if(admin&&(careProfile||reporting)&&['draft','revision'].includes(item.status)) {
     const source=(reporting?workSourceFor(item):item.careSource)||{};
     const contractOptions=paymentContracts(person).map(contract=>[contract.date,
@@ -407,8 +408,35 @@ function editContractLink(contract,item,label='Проверить договор
   return getlink(label,'?tab=contract-profile'+(item?'&resume='+encodeURIComponent(item.id):'')+
     (contract?.date?'&contract='+encodeURIComponent(contract.date):'')+'#contract-dates');
 }
-function workDateInputs(contract,start,end,showHint=true) {
-  const bounds='required'+(contract?' min="'+esc(contract.date)+'" max="'+esc(contract.ends)+'"':'');
+function periodAlert(limits,contract) {
+  if(!limits.earliest) return '';
+  const first=[limits.earliest,contract?.date||''].sort().at(-1);
+  const last=[limits.latest,contract?.ends].filter(Boolean).sort()[0];
+  return '<aside class="work-window" role="note"><strong>Проверьте даты работ</strong>'+
+    (limits.previous?'Предыдущие работы с '+contractDate(limits.previous.start)+' по '+contractDate(limits.previous.end)+'. ':'')+
+    'Периоды не должны пересекаться. Начало — не раньше первого числа расчётного месяца и через 5 дней или позже после предыдущих работ.'+
+    (last&&last<first?'<b>Нет доступных дат. Проверьте месяц и срок договора.</b>':
+    '<b>Начать можно с '+contractDate(first)+' включительно.'+(limits.latest?' Закончить нужно до '+contractDate(limits.latest)+' включительно.':'')+'</b>')+'</aside>';
+}
+
+function workLinksField(state,item) {
+  const links=item&&state.payoutWorkLinks?.[item.id];
+  return area('Ссылки на работы (если есть)','workLinks',links?links.join('\n'):'',
+    'rows="3" maxlength="10000" placeholder="https://docs.google.com/…"')+
+    '<p class="muted">До 20 ссылок, каждая с новой строки. Их увидят только администраторы. В заказ и акт ссылки не попадут.</p>';
+}
+
+function adminWorkLinks(state,user,item) {
+  if(user.role!=='admin') return '';
+  const links=state.payoutWorkLinks?.[item.id];
+  return links?.length?block('Ссылки на работы','<ul class="work-links">'+links.map(link=>
+    '<li><a href="'+esc(link)+'" target="_blank" rel="noopener noreferrer">'+esc(link)+'</a></li>').join('')+'</ul>'):'';
+}
+
+function workDateInputs(contract,start,end,showHint=true,limits={}) {
+  const first=[limits.earliest||'',contract?.date||''].sort().at(-1);
+  const last=[limits.latest,contract?.ends].filter(Boolean).sort()[0];
+  const bounds=limits.earliest?'required min="'+esc(first)+'"'+(last?' max="'+esc(last)+'"':''):'required'+(contract?' min="'+esc(contract.date)+'" max="'+esc(contract.ends)+'"':'');
   return '<div data-work-period data-min-days="'+MIN_MANUAL_WORK_DAYS+'" data-max-days="'+maximumWorkDays(contract)+'">'+
     (showHint?workPeriodHint(contract):'')+
     '<div class="grid">'+input('Начало периода','start','date',start,bounds)+input('Окончание периода','end','date',end,bounds)+'</div>'+
@@ -631,16 +659,18 @@ function workPage(state,user,query) {
   const start=shared?.start||paidRows.map(row=>row.start).sort()[0];
   const end=shared?.end||paidRows.map(row=>row.end).sort().at(-1);
   const contract=paymentContractForCase(user,item||{period});
-  const suggestion=contract?.ends?proposedWorkPeriod(period,moscowToday(),contract,user.id,MIN_MANUAL_WORK_DAYS):null;
-  const validShared=shared&&periodWithinContract(contract,shared.start,shared.end);
+  const limits=workWindow(state,item||{owner:user.id,period});
+  const suggestion=contract?.ends?proposedWorkPeriod(period,moscowToday(),contract,user.id,MIN_MANUAL_WORK_DAYS,limits):null;
+  const issue=shared&&windowIssue(limits,start,end);
+  const validShared=shared&&!issue&&periodWithinContract(contract,shared.start,shared.end);
   const validDates=contract?.date&&contract.ends;
-  const periodFields='<p class="muted">Укажите один период для всех услуг и произведений. Даты могут переходить через границу месяца.</p>'+
-    (validDates?workDateInputs(contract,start,end):'')+
+  const periodFields='<p class="muted">Укажите один период для всех услуг и произведений.</p>'+
+    (validDates?workDateInputs(contract,start,end,true,limits):'')+
     (suggestion?'<button type="button" class="secondary" data-period-start="'+suggestion.start+'" data-period-end="'+suggestion.end+'">Предложить даты</button>'
       :'<p>Для этого месяца нет подходящего предложения в пределах договора.</p>');
-  const common=editable?block('Период работ',contractPeriodSummary(contract)+
+  const common=editable?block('Период работ',periodAlert(limits,contract)+contractPeriodSummary(contract)+
     '<p>'+editContractLink(contract,item,validDates?'Исправить даты договора':'Заполнить даты договора')+'</p>'+(!validDates?'':shared?
-    '<p>'+esc(contractDate(shared.start)+' — '+contractDate(shared.end))+'</p>'+(validShared?'':'<p>Исправьте период работ. Он выходит за срок договора.</p>')+
+    '<p>'+esc(contractDate(shared.start)+' — '+contractDate(shared.end))+'</p>'+(validShared?'':issue?'<p>'+esc(issue)+'</p>':'<p>Исправьте период работ. Он выходит за срок договора.</p>')+
     details('Изменить период',form(viewQuery,'set-work-period',periodFields,'Сохранить период',key)):
     form(viewQuery,'set-work-period',periodFields,'Сохранить период',key))):'';
   const manual=editable&&validShared&&!isCareContractor(user);
@@ -687,7 +717,7 @@ function changePaymentAmountForm(query,key,amount) {
       'required min="1" max="9999999999" step="1"'),
     'Пересчитать по новой сумме',key);
 }
-function paymentBreakdownForm(query,key,rows,amount) {
+function paymentBreakdownForm(query,key,rows,amount,links) {
   const line=(row={})=>'<fieldset data-service-component><legend>Позиция</legend><div class="grid">'+
     input('Услуга или результат','lineTitle','text',row.title,'maxlength="500"')+
     select('Вид','lineKind',componentKinds,row.kind||'service')+
@@ -707,7 +737,7 @@ function paymentBreakdownForm(query,key,rows,amount) {
     '<p data-breakdown-status role="status"></p></div>'+
     '<div data-component-list>'+(rows.length?rows.map(line).join(''):line())+'</div>'+
     '<template>'+line()+'</template><button type="button" class="secondary" data-add-component>Добавить позицию</button></div>'+
-    check('Подтверждаю фактически выполненные работы, количество и согласованные цены','verified',false),
+    links+check('Подтверждаю фактически выполненные работы, количество и согласованные цены','verified',false),
     'Подтвердить детализацию',key);
 }
 function payoutStepCard(id,number,title,body,complete=false) {
@@ -767,7 +797,7 @@ function paymentTransitionPage(state,user,item,files) {
     (!confirmedNumber?input('Номер последнего акта по этому договору','lastAct','number','','required min="0" max="99999999" step="1"')+
       '<p class="muted">Если по этому договору актов ещё не было, укажите 0.</p>':'');
   const draftFile=files.find(file=>file.id===draft?.file);
-  const ready=draftFile&&contractConfirmed&&dates&&periodWithinContract(contract,draft.document?.start,draft.document?.end)&&draft.version===workFingerprint(item.work,
+  const ready=draftFile&&contractConfirmed&&!suggestedPeriod&&period&&draft.document?.start===period.start&&draft.document?.end===period.end&&dates&&periodWithinContract(contract,draft.document?.start,draft.document?.end)&&draft.version===workFingerprint(item.work,
     [item.workPeriod,dates,contract.date,contract.ends,user.requisites,paymentTemplateVersion]);
   const proposal=paymentTransitionDisplayRows(state,item,user,current);
   const preview=stage.catalogReview&&!readyRows
@@ -775,14 +805,15 @@ function paymentTransitionPage(state,user,item,files) {
       '<p>Ниже пример расчёта по каталогу. В редакторе укажите фактические количества.</p>'+
       table(['Позиция','Расценка и пробная сумма'],proposal.map(row=>[esc(row.title),entryAmount(row)]))+
       '<p>Итого в расчёте: '+rubles(proposal.reduce((sum,row)=>sum+(row.amount||0),0))+'</p>'+
-      paymentBreakdownForm(query,key,proposal.map(row=>({...row,quantity:undefined})),stage.amount))
-    :paymentBreakdownForm(query,key,proposal,stage.amount);
+      paymentBreakdownForm(query,key,proposal.map(row=>({...row,quantity:undefined})),stage.amount,workLinksField(state,item)))
+    :paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item));
+  const limits=workWindow(state,item);
   const periodLabel=period?contractDate(period.start)+' — '+contractDate(period.end):'';
   const confirmSuggestion=suggestedPeriod?form(query,'save-transition-period',
     '<label><input type="checkbox" name="confirmPeriod" required> Работы выполнены в рекомендуемый период</label>',
     'Подтвердить период',key+hidden('useSuggested','1')+hidden('start',period.start)+hidden('end',period.end)):'';
   const periodEditor=contractConfirmed?details('Указать фактический период',form(query,'save-transition-period',
-    workDateInputs(contract,period?.start,period?.end,false),'Сохранить период',key)):'';
+    workDateInputs(contract,period?.start,period?.end,false,limits),'Сохранить период',key)):'';
   const periodBlock=(periodLabel?'<p>'+(suggestedPeriod?'Рекомендуемый период работ — ':'Период работ — ')+esc(periodLabel)+'</p>':'')+
     contractPeriodSummary(contract)+'<p>'+editContractLink(contract,item)+'</p>'+workPeriodHint(contract)+confirmSuggestion+periodEditor;
   const numberHelp='<p class="muted">Укажите номер последнего акта по этому договору. Например, после акта № 4 следующий заказ и акт будут № 5.</p>';
@@ -791,7 +822,7 @@ function paymentTransitionPage(state,user,item,files) {
   const instructions='<p>Укажите работы, услуги и произведения, выполненные за этот месяц. В расчёте уже есть готовые позиции. Исправьте их или замените целиком по фактически выполненным работам. Проверьте, что позиции не дублируют друг друга и их итог совпадает с суммой к выплате.</p>';
   const amountNotice=stage.amount%1000!==0?'<p class="notice">При целых количествах и расценках, кратных 10 ₽, итог тоже должен быть кратен 10 ₽. Используйте «Хочу изменить сумму» после сверки.</p>':'';
   const savedRows=readyRows?table(['Наименование','Расценка и сумма'],rows.map(row=>[esc(row.title),entryAmount(row)])):'';
-  const worksBlock=readyRows?savedRows+details('Уточнить детализацию',paymentBreakdownForm(query,key,proposal,stage.amount)):instructions+preview;
+  const worksBlock=readyRows?savedRows+details('Уточнить детализацию',paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item))):instructions+preview;
   const periodReady=Boolean(period&&dates&&!suggestedPeriod);
   const blockers=[];
   if(proposal.length>MAX_PAYMENT_POSITIONS) {
@@ -815,7 +846,7 @@ function paymentTransitionPage(state,user,item,files) {
       '<details class="payout-heading-action"><summary>Хочу изменить сумму</summary>'+changeAmount+'</details>')+
     (stage.original%100&&stage.amount===Math.ceil(stage.original/100)*100?
       '<p class="muted">Исходная сумма '+money(stage.original)+'. Округлили вверх до целого рубля.</p>':'')+'</section>'+
-    amountNotice+payoutStepCard('payout-work-period',1,periodReady?'Период работ · '+periodLabel:'Когда вы выполняли работы?',periodBlock,periodReady)+
+    amountNotice+periodAlert(limits,contract)+payoutStepCard('payout-work-period',1,periodReady?'Период работ · '+periodLabel:'Когда вы выполняли работы?',periodBlock,periodReady)+
     payoutStepCard('payout-order-number',2,confirmedNumber&&!fields?'Номер заказа и акта № '+confirmedNumber:'Номер заказа и акта',numberBlock,Boolean(confirmedNumber&&!fields))+
     payoutStepCard('payout-work-details',3,readyRows?'Работы за месяц подтверждены':'Работы за месяц',worksBlock,readyRows)+
     payoutDocumentCard(blockers,documentStep,4);
@@ -848,6 +879,7 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
     activeTransition?.period||activeSource?.period||defaultPeriod);
   const item=selected||cases.find(entry=>entry.id===params.get('paymentCase'))||
     (user.guest?cases[0]:cases.find(entry=>entry.period===period&&!entry.label));
+  const limits=workWindow(state,item||{owner:user.id,period});
   const report=item?.reports.at(-1);
   const status=item?.status||'draft';
   const editable=['draft','revision'].includes(status);
@@ -958,6 +990,8 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
       }
       if(!contract?.ends) blockers.push({text:'Укажите даты договора',href:profileHref});
       if(!user.requisites?.fullName) blockers.push({text:'Укажите ФИО для заказа и акта',href:profileHref});
+      const conflict=workPeriod&&windowIssue(limits,workPeriod.start,workPeriod.end);
+      if(conflict) blockers.push({text:conflict,href:workHref});
       if(!workPeriod) blockers.push({text:'Укажите фактический период работ',href:workHref});
       else if(contract?.ends&&!periodWithinContract(contract,workPeriod.start,workPeriod.end)) {
         blockers.push({text:'Укажите период работ в пределах договора',href:workHref});
@@ -1022,7 +1056,7 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
   const otherFiles=files.filter(file=>file!==completedFile&&file.type!=='calculation');
   const estimate=editable&&(!user.guest||item)&&!item?.documentDraft?.file?form(query,'start-payment-breakdown',
     input('Укажите сумму к выплате за этот месяц','total','number',amount>0&&amount%100===0?amount/100:'',
-      'required min="1" max="9999999999" step="1"'),
+      'required min="1" max="9999999999" step="1"')+(!item||!amount?workLinksField(state,item):''),
     'Детализировать услуги',key):'';
   const primaryEntry=(!amount&&careEntry)||(!amount&&!care?estimate:care&&!user.testRun&&!item?.careSource&&!action&&careAmountReady?estimate:'');
   const entry=primaryEntry?payoutStepCard('payout-amount',1,'Добавить услуги',primaryEntry):'';
@@ -1040,6 +1074,8 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
     if(blockers.length) documentCard=payoutDocumentCard(blockers);
   }
   return renewalPrompt(user,item)+'<h1>'+(care?(editable?'Заказать выплату':'Статус выплаты и чека'):'Ежемесячная выплата')+'</h1>'+picker+progress+
+    (editable?periodAlert(limits,paymentContractForCase(user,item)): '')+
+    (editable&&item&&(amount||primaryEntry!==estimate)?details('Ссылки на работы',form(query,'save-work-links',workLinksField(state,item),'Сохранить ссылки',key)):'')+
     (!amount&&!item?.paid?'<p>Сумма к выплате за этот месяц ещё не указана.</p>':'')+
     ((amount||item?.paid)&&(!care||!editable||item?.documentDraft?.file)?'<div class="card stat">'+(item?.paid?'Выплачено '+date(item.paid.date):'Сумма к выплате')+'<strong>'+(services.some(row=>row.flatService)?rubles(item?.paid?.amount??amount):money(item?.paid?.amount??amount))+'</strong>'+payDetails(fixed,extra)+
     (editable&&careDifference?'<p class="notice">Указанная сумма: '+rubles(item.careRequestedAmount)+

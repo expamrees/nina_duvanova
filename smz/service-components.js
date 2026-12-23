@@ -171,8 +171,8 @@ for (const period of document.querySelectorAll('[data-work-period]')) {
     let message = '';
     if (!start.value) { field = start; if (showMissing) message = 'Укажите дату начала работ.'; }
     else if (!end.value) { if (showMissing) message = 'Укажите дату окончания работ.'; }
-    else if (start.validity.rangeUnderflow || start.validity.rangeOverflow) { field=start; message='Дата начала выходит за срок договора. Исправьте её.'; }
-    else if (end.validity.rangeUnderflow || end.validity.rangeOverflow) message='Дата окончания выходит за срок договора. Исправьте её.';
+    else if (start.validity.rangeUnderflow || start.validity.rangeOverflow) { field=start; message=start.validity.rangeUnderflow?'Начать работы можно с '+start.min.split('-').reverse().join('.')+'.':'Начало позже разрешённой даты.'; }
+    else if (end.validity.rangeUnderflow || end.validity.rangeOverflow) message=end.validity.rangeOverflow?'Завершите работы не позднее '+end.max.split('-').reverse().join('.')+'.':'Проверьте дату окончания работ.';
     else if (days < 1) message='Окончание раньше начала работ. Исправьте одну из дат.';
     else if (days < min) message='Сейчас '+days+' дн. Нужно минимум '+min+' календарных дня. Измените начало или окончание.';
     else if (days > max) message='Сейчас '+days+' дн. Максимум '+max+' календарных дней. Сократите период.';

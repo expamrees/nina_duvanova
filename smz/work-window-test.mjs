@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Readable} from 'node:stream';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+
+import {workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
+
+const contract={date:'2024-01-01',ends:'2035-12-31',next:1};
+test('calendar boundary, gap, later start, contract and reverse editing',()=>{
+  const past={id:'old',owner:'p',period:'2024-12',document:{start:'2024-12-23',end:'2024-12-29'}};
+  const item={id:'new',owner:'p',period:'2025-01',workPeriod:{start:'2025-01-08',end:'2025-01-14'}};
+  const state={cases:[past,item,{...item,id:'another',owner:'q',period:'2024-12'}]};
+  const limits=workWindow(state,item);
+  assert.equal(limits.earliest,'2025-01-03');
+  assert.match(windowIssue(limits,'2025-01-02','2025-01-06'),/03\.01\.2025/);
+  assert.equal(windowIssue(limits,'2025-01-03','2025-01-06'),'');
+  assert.equal(windowIssue(limits,'2025-01-14','2025-01-20'),'');
+  assert.ok(windowIssue(workWindow(state,past),'2024-12-30','2025-01-04'));
+  for(let i=0;i<30;i++) {
+    const range=proposedWorkPeriod(item.period,'2025-01-31',contract,String(i),4,limits);
+    assert.ok(range.start>='2025-01-03'&&range.start<='2025-01-05');
+  }
+  assert.equal(proposedWorkPeriod(item.period,'2025-01-05',contract,'a',4,limits),null);
+  assert.equal(proposedWorkPeriod(item.period,'2025-01-31',{...contract,ends:'2025-01-05'},'a',4,limits),null);
+  past.document.end='2024-12-05';
+  assert.equal(workWindow(state,item).earliest,'2025-01-01');
+  assert.equal(workWindow({cases:[]},item).earliest,'2025-01-01');
+  assert.equal(workWindow({cases:[{...past,document:null,work:[{start:'2024-12-28',end:'2024-12-31',amount:100}]}]},item).earliest,'2025-01-05');
+});
+
+test('optional links reject unsafe values',()=>{
+  assert.deepEqual(parseWorkLinks(''),[]);
+  assert.deepEqual(parseWorkLinks('https://example.test/a\r\nhttps://example.test/a'),['https://example.test/a']);
+  for(const value of ['javascript:alert(1)','https://user:pass@example.test','data:text/plain,x','https://a.test/ a'])
+    assert.throws(()=>parseWorkLinks(value));
+});
+
+test('contractor and administrator access through payment routes',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'work-window-'));
+  const origin='http://127.0.0.1:3193';
+  const env={...process.env,SMZ_DATA_DIR:directory,SMZ_ORIGIN:origin,SMZ_LOCAL:'1',SMZ_HANDLER_ONLY:'1',SMZ_EXPERT_PDF_TEST:'1',
+    SMZ_ADMIN_EMAIL:'admin@example.test',SMZ_ADMIN_PASSWORD:'local-admin-password'};
+  let database;
+  try {
+    const boot=spawnSync(process.execPath,['server.mjs','--bootstrap'],{cwd:fileURLToPath(new URL('.',import.meta.url)),env,encoding:'utf8'});
+    assert.equal(boot.status,0,boot.stderr);
+    Object.assign(process.env,env);
+    const {handleRequest}=await import('./server.mjs');
+    const {db,read,change}=await import('./store.mjs');
+    database=db;
+    async function request(url,fields,cookie='',requestOrigin=origin) {
+      const input=new Request(origin+url,{method:fields?'POST':'GET',body:fields?
+        (fields instanceof FormData?fields:new URLSearchParams(fields)):undefined});
+      const body=Buffer.from(await input.arrayBuffer());
+      const req=Object.assign(Readable.from(body.length?[body]:[]),{url,method:input.method,
+        headers:{cookie,origin:requestOrigin,'content-type':input.headers.get('content-type')},socket:{remoteAddress:'127.0.0.1'}});
+      let status,headers,html;
+      await handleRequest(req,{writeHead(code,values){status=code;headers=values;},end(value){html=value;}});
+      return {status,headers,html:String(html??''),bytes:html};
+    }
+    const login=await request('/',{action:'login',email:env.SMZ_ADMIN_EMAIL,password:env.SMZ_ADMIN_PASSWORD});
+    assert.equal(login.status,303);
+    const cookie=login.headers['Set-Cookie'].split(';')[0];
+    const {makeCase}=await import('./store.mjs');
+    change(state=>{
+      for(const id of ['worker','other','accounting']) state.users.push({...state.users[0],id,role:'staff',
+        accountant:id==='accounting',email:id+'@example.test',contracts:[contract],name:'Пример Тест Тестович'});
+      state.cases.push({...makeCase('worker','2024-12'),workPeriod:{start:'2024-12-24',end:'2024-12-30'}});
+    });
+    async function signIn(id) {
+      const result=await request('/',{action:'login',email:id+'@example.test',password:env.SMZ_ADMIN_PASSWORD});
+      return result.headers['Set-Cookie'].split(';')[0];
+    }
+    const staff=await signIn('worker'),other=await signIn('other'),accounting=await signIn('accounting');
+    const link='https://example.test/private-work';
+    const start=await request('/smz/',{action:'start-payment-breakdown',period:'2025-01',total:'5000',workLinks:link},staff);
+    assert.equal(start.status,303,start.html.slice(-450));
+    const item=read().cases.at(-1),url=start.headers.Location;
+    assert.equal(JSON.stringify(item).includes(link),false);
+    const screen=await request(url,null,staff);
+    assert.ok(screen.html.includes('Начать можно с 04.01.2025'),screen.html.slice(-450));
+    assert.ok(screen.html.includes('name="workLinks"'));
+    const auto=transitionDetails(item,read().users.find(u=>u.id==='worker'),read()).period;
+    assert.ok(auto.start>='2025-01-04'&&auto.start<='2025-01-06');
+    for(const [role,allowed] of [[cookie,true],[accounting,false],[other,false]]) {
+      const view=await request(url,null,role);
+      assert.equal(view.status,200);
+      assert.equal(view.html.includes(link),allowed);
+    }
+    const period={case:item.id,action:'save-transition-period',end:'2025-01-08'};
+    for(const day of ['2024-12-31','2025-01-03']) {
+      const fail=await request(url,{...period,start:day},staff);
+      assert.equal(fail.status,400);
+      assert.ok(fail.html.includes('04.01.2025'));
+      assert.equal(read().cases.at(-1).paymentTransition.period,undefined);
+    }
+    assert.equal((await request(url,{...period,start:'2025-01-04'},staff)).status,303);
+    const rows={case:item.id,action:'save-transition-rows',lineTitle:'Проверка текста',lineUnit:'текст',
+      lineQuantity:'5',lineRate:'1000',lineKind:'service',verified:'on',workLinks:link};
+    assert.equal((await request(url,rows,staff)).status,303);
+    assert.equal(JSON.stringify(read().cases).includes(link),false);
+    const update={case:item.id,action:'save-work-links',workLinks:''};
+    assert.equal((await request(url,update,other)).status,400);
+    assert.equal((await request(url,update,accounting)).status,400);
+    assert.equal((await request(url,{...update,workLinks:'javascript:bad'},staff)).status,400);
+    assert.deepEqual(read().payoutWorkLinks[item.id],[link]);
+    assert.equal((await request(url,update,staff)).status,303);
+    assert.equal(read().payoutWorkLinks[item.id],undefined);
+  } finally {
+    database?.close();
+    rmSync(directory,{recursive:true,force:true});
+  }
+});

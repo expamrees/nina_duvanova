@@ -1,3 +1,4 @@
+import {parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {createServer} from 'node:http';
 import {fork} from 'node:child_process';
@@ -270,6 +271,22 @@ function trafficMoney(value,label) {
   return money(normalized);
 }
 const findCase = (state, key) => state.cases.find(item => item.id === key);
+function checkWorkWindow(state,item,start,end) {
+  const problem=windowIssue(workWindow(state,item),start,end);
+  need(!problem,problem);
+}
+
+function saveWorkLinks(state,item,user,data) {
+  if(!data.has('workLinks')) return;
+  need(user.role==='staff'&&item.owner===user.id&&['draft','revision'].includes(item.status),'Ссылки может изменить только исполнитель до отправки заявки.');
+  let links;
+  try { links=parseWorkLinks(String(data.get('workLinks'))); }
+  catch(error) { throw new Rejection(error.message); }
+  const records=state.payoutWorkLinks??={};
+  if(links.length) records[item.id]=links;
+  else delete records[item.id];
+}
+
 function checkContractPeriod(contract,start,end) {
   need(contract?.date&&contract.ends,'Сначала укажите даты начала и окончания договора');
   need(start>=contract.date,'Начало работ не может быть раньше '+contractDate(contract.date)+' — даты начала договора. Исправьте начало периода');
@@ -1365,6 +1382,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(/\.pdf$/i.test(upload.name)&&upload.bytes.subarray(0,5).equals(Buffer.from('%PDF-')),'Прикрепите подписанный PDF');
       need(type==='signed'?ownSignature:state.files.some(file=>file.item===item.id&&file.type==='signed'),'Дождитесь документа с подписью подрядчика');
       if(ownSignature) {
+        checkWorkWindow(state,item,item.document?.start,item.document?.end);
         checkContractPeriod(paymentContractForCase(user,item),item.document?.start,item.document?.end);
         need(roundUnitRows(item.document.services),'Укажите цены за единицу, кратные 10 ₽, и сформируйте комплект заново');
         need(item.document?.templateVersion===paymentTemplateVersion,'Сначала обновите PDF по утверждённой форме и подпишите его');
@@ -1399,6 +1417,12 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
   need(authorized(item,user),'Расчёт недоступен');
   const editable=user.role==='staff'&&item.owner===user.id&&['draft','revision'].includes(item.status);
   const transition=item.paymentTransition&&!item.paymentTransition.completedAt?item.paymentTransition:null;
+  if(action==='save-work-links') {
+    need(editable&&data.has('workLinks'),'Откройте редактируемую выплату');
+    saveWorkLinks(state,item,user,data);
+    event(item,user,'Обновлены ссылки на работы');
+    return {location:'?case='+item.id};
+  }
   if(action==='restart-submitted-payment') {
     const paidReissue=canReissuePaidPaymentDocuments(state,item);
     need(user.role==='staff'&&item.owner===user.id&&(canRestartPayment(state,item)||paidReissue),
@@ -1424,6 +1448,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(user.role==='staff'&&item.owner===user.id&&item.status==='signature'&&canRecalculatePayment(state,item),
       'Комплект можно обновить до отправки подписанных документов');
     const current=item.document;
+    checkWorkWindow(state,item,current.start,current.end);
     checkContractPeriod(paymentContractForCase(user,item),current.start,current.end);
     need(roundUnitRows(current.services),'Укажите цены за единицу, кратные 10 ₽, и сформируйте комплект заново');
     if(current.templateVersion===paymentTemplateVersion) return {location:'?case='+item.id};
@@ -1448,6 +1473,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(editable&&!transition&&!item.documentDraft?.file,'Откройте черновик выплаты');
     const total=get('total');
     need(/^[1-9]\d{0,9}$/.test(total),'Укажите сумму выплаты в целых рублях');
+    saveWorkLinks(state,item,user,data);
     startPaymentEstimate(state,item,user,money(total));
     event(item,user,'Открыт расчёт детализации выплаты');
     return {location:'?case='+item.id};
@@ -1477,6 +1503,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(difference===0,'По позициям '+total/100+' ₽, к выплате '+transition.amount/100+' ₽. '+
       (difference>0?'Не хватает '+difference+' ₽.':'На '+Math.abs(difference)+' ₽ больше.')+
       ' Проверьте количество и цены или исправьте согласованную сумму выплаты');
+    saveWorkLinks(state,item,user,data);
     transition.rows=rows;
     delete transition.applied;
     discardDocumentPreview(state,item);
@@ -1498,6 +1525,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(end<=moscowToday(),'Дата окончания работ ещё не наступила. Укажите фактическую дату');
       need(overlapsPaymentMonth(item.period,start,end),'Указанные даты не захватывают расчётный месяц. Проверьте выбранный месяц или исправьте период работ');
     }
+    checkWorkWindow(state,item,start,end);
     checkContractPeriod(paymentContractForCase(owner,item),start,end);
     transition.period={start,end};
     delete transition.applied;
@@ -1598,6 +1626,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const selected=get('documentContract');
     const contract=selected?paymentContracts(contractor).find(entry=>entry.date===selected):paymentContractForCase(contractor,item);
     need(!selected||contract,'Выберите сохранённый договор');
+    checkWorkWindow(state,item,start,end);
     checkContractPeriod(contract,start,end);
     item[reporting?'workSource':'careSource']={start,end,orderDate,actDate,report,contractDate:contract?.date||''};
     discardDocumentPreview(state,item);
@@ -1646,12 +1675,13 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       const day=n=>item.period+'-'+String(n).padStart(2,'0');
       user.contracts ||= [];
       if(!user.contracts.length) user.contracts.push({date:day(1),ends:day(last),next:1,testFixture:true});
-      const period=proposedWorkPeriod(item.period,today,paymentContractForCase(user,item),item.id);
+      const period=proposedWorkPeriod(item.period,today,paymentContractForCase(user,item),item.id,3,workWindow(state,item));
       need(period,'В расчётном месяце нет подходящего периода действия договора');
       item.workPeriod=period;
       item.documentDates={orderDate:period.start,actDate:period.end};
       user.requisites ||= {fullName:user.name};
     } else {
+      checkWorkWindow(state,item,source.start,source.end);
       checkContractPeriod(paymentContractForCase(user,item),source.start,source.end);
       item.workPeriod={start:source.start,end:source.end};
       item.documentDates={orderDate:source.orderDate,actDate:source.actDate};
@@ -1706,6 +1736,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(channels.length,'Для обработки сообщений укажите фактическую площадку в отчёте');
     }
     const {start,end}=item.workPeriod;
+    checkWorkWindow(state,item,start,end);
     const base={flatService:true,category:'main',included:false,start,end,generatedCatalog:group};
     const lines=positions.map((position,index)=>{
       const {unit,quantity,price:priceText,platforms}=imported.get(position.id);
@@ -1745,6 +1776,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(!isCareContractor(user)||user.testRun,'Период выплаты отдела заботы берётся из подтверждённых данных');
     checkManualWorkPeriod(start,end,paymentContractForCase(user,item));
     need(item.label||overlapsPaymentMonth(item.period,start,end),'Период работ должен хотя бы частично приходиться на расчётный месяц');
+    checkWorkWindow(state,item,start,end);
     checkContractPeriod(paymentContractForCase(user,item),start,end);
     const location=item.label?'?workCase='+item.id:'?period='+item.period;
     if(item.workPeriod?.start===start&&item.workPeriod.end===end) return {location};
@@ -1784,6 +1816,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const selected=get('documentContract');
     const contract=selected?paymentContracts(user).find(entry=>entry.date===selected):paymentContractForCase(user,item);
     need(contract,'Укажите договор для заказа и акта');
+    checkWorkWindow(state,item,start,end);
     checkContractPeriod(contract,start,end);
     const maximum=maximumWorkDays(contract);
     need(serviceDays(start,end)>=3&&serviceDays(start,end)<=maximum,'Для нового комплекта укажите период от 3 до '+maximum+' календарных дней');
@@ -1840,6 +1873,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(end>=start,'Окончание работ раньше начала. Исправьте одну из дат');
       const owner=correction?state.users.find(person=>person.id===item.owner):user;
       const contract=paymentContractForCase(owner,item);
+      checkWorkWindow(state,item,start,end);
       if(shared||contract) checkContractPeriod(contract,start,end);
       if(contract?.type==='author') need(kind==='work','В авторский заказ можно включить только произведения');
       need(workPositionTitles(title).length===1,'Укажите одну услугу в строке. Остальные услуги добавьте отдельно');
@@ -1915,6 +1949,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     if(get('back')==='work') return {location:item.label?'?workCase='+item.id:'?period='+item.period};
   } else if(action==='report' || action==='order-payment') {
     need(editable,'Заявка уже отправлена');
+    for(const row of item.work) if(row.amount>0) checkWorkWindow(state,item,row.start,row.end);
     checkPaymentPositionLimit(paymentPositions(item.work).length);
     need(transition||!isCareContractor(user)||(action==='order-payment'&&item.work.some(row=>generatedCatalog(row))),
       'Соберите выплату отдела заботы по каталогу');
@@ -1951,6 +1986,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
         const contract=(user.contracts||[]).find(entry=>entry.date===draft?.contractDate);
         need(draft?.file&&contract&&item.workPeriod&&item.documentDates&&get('documentFile')===draft.file&&draft.version===workFingerprint(item.work,[item.workPeriod,item.documentDates,contract.date,contract.ends,user.requisites,paymentTemplateVersion]),
           'Сформируйте актуальный заказ и акт и проверьте документ перед подтверждением');
+        checkWorkWindow(state,item,draft.document.start,draft.document.end);
         checkContractPeriod(contract,draft.document.start,draft.document.end);
         item.document=draft.document;
         item.contractorFirst=true;
@@ -2000,6 +2036,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       const selected=get('documentContract');
       const contract=selected?paymentContracts(owner).find(entry=>entry.date===selected):paymentContractForCase(owner,item);
       need(contract,'Укажите договор для заказа и акта');
+      checkWorkWindow(state,item,start,end);
       checkContractPeriod(contract,start,end);
       need(owner.requisites?.fullName,'Укажите ФИО по договору в карточке подрядчика');
       const number=contract.next||1;
@@ -2168,7 +2205,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
   const origin=process.env.SMZ_ORIGIN || (secure?'https://tech.gomolodost.ru':'http://'+host+':'+port);
   const baseTestRoot=prefix+'/test';
   const testActions=new Set(['contract-details','contract-upload','contract-renewal-prepare','contract-renewal-submit','contract-renewal-return','contract-renewal-approve','requisites','work','catalog-breakdown','care-breakdown','set-work-period','prepare-care-payment','save-care-source','prepare-copy-payment','save-copy-source','prepare-source-payment','save-work-source','delete-work','order-payment','generate-payment-document',
-    'start-payment-breakdown','change-payment-breakdown-amount','restart-submitted-payment','refresh-unsigned-payment-document','save-transition-fields','save-transition-rows','save-transition-period','prepare-transition-document',
+    'save-work-links','start-payment-breakdown','change-payment-breakdown-amount','restart-submitted-payment','refresh-unsigned-payment-document','save-transition-fields','save-transition-rows','save-transition-period','prepare-transition-document',
     'correct-service','accept','return','send','signed','prepared','paid','received','file']);
   async function paymentTestRequest(req,requestedUrl,token,reply) {
     const production=read(), actor=userFor(production,token);
