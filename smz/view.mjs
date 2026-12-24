@@ -10,7 +10,7 @@ import {gcAllowed,gcConfigured,gcOffer,gcPaused,gcWorkerStatus} from './getcours
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
 import {adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
-import {expertDocumentContracts,expertContractKey,activePaymentContract,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
+import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
 import {confirmedPosition,contractorCatalogs,contractorGroups,generatedCatalog,isCareContractor,reportCatalogsFor,workSourceFor} from './contractor-catalogs.mjs';
 import {careRatesFor} from './care-services.mjs';
 import {suggestPaymentRows} from './payment-estimate.mjs';
@@ -458,7 +458,7 @@ function renewalPrompt(member,item) {
   const context=renewalContext(member);
   if(!context) return '';
   if(context.renewal?.submission) return '<p class="muted" role="status">'+renewalRegistryHint+'</p>';
-  return '<p class="setup-alert" role="status">'+esc(expiryMessage(context.contract))+' '+getlink('Продлить или заменить договор',
+  return '<p class="setup-alert" role="status">'+esc(expiryMessage(context.contract))+' '+getlink(context.proposal?'Подписать новый договор':context.mode==='renewal'?'Оформить пролонгацию':'Новый договор · ожидается от администратора',
       '?tab=contract-profile'+(item?'&resume='+encodeURIComponent(item.id):'')+'#contract-renewal')+'</p>';
 }
 const renewalRegistryHint='После проверки соглашение появится в разделе «Договоры и реквизиты».';
@@ -468,7 +468,39 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
   const context=renewalContext(member);
   let current='';
   const download=(id,label)=>state.files.some(file=>file.id===id&&file.owner===member.id)?getlink(label,'file/'+id):'';
-  if(context) {
+  const flow=continuation(member);
+  if(flow.contract?.ends&&(admin||context)) {
+    const {contract,mode,proposal,renewal}=flow;
+    const identity=key+hidden('previousDate',contract.date)+hidden('previousEnd',contract.ends);
+    const warning=expiryMessage(contract);
+    if(warning&&!renewal?.submission) current+='<p class="contract-renewal-warning'+(contract.ends<moscowToday()?' is-expired':'')+'">'+esc(warning)+'.</p>';
+    if(admin&&!renewal?.submission&&!proposal) current+=form(query,'contract-choice',
+      select('После окончания договора от '+contractDate(contract.date),'mode',
+        [['replacement','Заключить новый договор'],['renewal','Пролонгировать действующий']],mode),
+      'Сохранить выбор',identity);
+    if(proposal) {
+      current+='<h3>Ожидается подпись подрядчика</h3><p>'+esc(contractTypes[proposal.type])+' с '+contractDate(proposal.date)+' по '+contractDate(proposal.ends)+'</p><p>'+
+        download(proposal.file,'Скачать новый договор')+'</p>';
+      const offerKey=identity+hidden('offer',proposal.file);
+      current+=admin?form(query,'contract-cancel-offer','','Отозвать проект',offerKey):
+        form(query,'contract-sign',input('Подписанный договор','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"')+
+          check('Я проверил даты и подписал договор','signedContract',false,true),'Отправить подписанный договор',offerKey,true);
+    } else if(mode==='replacement') {
+      if(admin) {
+        const {min,recommended}=newContractWindow(contract.ends);
+        const fields=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
+          input('Начало действия','contractDate','date','','required min="'+min+'"')+
+          input('Окончание действия','ends','date','','required')+
+          input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"');
+        current+='<h3>Новый договор</h3><p>Можно начать с '+contractDate(min)+'. Рекомендуем с '+contractDate(recommended)+' или позже. Нумерация начнётся с №1.</p>'+
+          form(query,'contract-offer',fields,'Передать на подпись',identity,true)+
+          details('Договор уже подписан',form(query,'contract-replace',fields+
+            check('Подтверждаю подписание договора','signedContract',false,true),'Зарегистрировать договор',identity,true));
+        if(renewal?.draftId) current+=details('Предыдущий проект пролонгации',download(renewal.draftId,'Скачать проект'));
+      } else current+='<h3>Ожидается новый договор</h3><p>Когда администратор подготовит договор, здесь появится файл для подписания. Работы в пределах прежнего срока можно оформить за соответствующий месяц.</p>';
+    } else if(admin&&!context) current+='<p>Пролонгация станет доступна за месяц до окончания договора.</p>';
+  }
+  if(context?.mode==='renewal') {
     const {contract,renewal,renewalDate=contract.ends}=context;
     const draftKey=key+(renewal?hidden('draftId',renewal.draftId):'');
     const {fullName:name,signatureName}=transitionContractName(member);
@@ -478,8 +510,6 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
     const resume=new URLSearchParams(query.slice(1)).get('case');
     const profile='?tab=contract-profile'+(resume?'&resume='+encodeURIComponent(resume):'');
     const dateLabel='<p>Дата пролонгации — <strong>'+esc(contractDate(renewalDate))+'</strong>, последний день текущего договора.</p>';
-    const warning='<p class="contract-renewal-warning'+(contract.ends<today?' is-expired':'')+'" role="status">'+esc(expiryMessage(contract))+'. Выберите, как оформить договор.</p>';
-    current=renewal?.submission?'':warning;
     if(!name&&!renewal?.submission) current+='<p>Укажите ФИО по договору в реквизитах. '+
       getlink('Открыть реквизиты',(admin?query:profile)+'#contract-requisites')+'</p>';
     else if(!renewal?.submission) {
@@ -501,15 +531,6 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
         details('Вернуть на исправление',form(query,'contract-renewal-return','','Вернуть подрядчику',draftKey)):
         completedStep('Соглашение отправлено','<p>'+renewalRegistryHint+'</p>'+sent);
     }
-    const {min,max}=newContractWindow(contract.ends);
-    current+=details('Добавить новый договор',
-      '<p>Дата нового договора — с '+esc(contractDate(min))+' по '+esc(contractDate(max))+' включительно.</p>'+
-      form(query,'contract-replace',select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
-        input('Дата нового договора','contractDate','date','','required min="'+min+'" max="'+max+'"')+
-        input('Действует до','ends','date','','required')+
-        input('Подписанный договор','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"')+
-        check('Подтверждаю, что договор подписан','signedContract',false,true),'Сохранить новый договор',
-        key+hidden('previousDate',contract.date),true));
   }
   if(history.length) current+=completedStep('Зарегистрированные соглашения',table(['Договор','Подписано','Продлён до','Соглашение'],history.map(entry=>[
     esc(contractDate(entry.contractDate)),esc(contractDate(entry.signedDate)),esc(contractDate(entry.newEnd)),download(entry.fileId,'Скачать PDF')
@@ -519,18 +540,18 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
       esc(contractDate(entry.contractDate)),entry.newEnd?esc(contractDate(entry.newEnd)):'—',
       download(entry.fileId||entry.submission?.fileId||entry.draftId,'Скачать PDF')||'—'
     ])));
-  return current?'<div id="contract-renewal">'+block('Пролонгация договора',current)+'</div>':'';
+  return current?'<div id="contract-renewal">'+block(context?.mode==='renewal'?'Пролонгация договора':'Продолжение работы',current)+'</div>':'';
 }
 function contractProfile(state,member,query,key='',admin=false) {
   const contracts=(member.contracts||[]).slice().sort((a,b)=>b.date.localeCompare(a.date));
   const profileQuery=new URLSearchParams(query.slice(1));
   const selection=profileQuery.get('contract');
   const resume=!admin&&state.cases.find(item=>item.id===profileQuery.get('resume')&&item.owner===member.id&&['draft','revision'].includes(item.status));
-  const selected=selection==='new'?null:contracts.find(contract=>contract.date===selection)||paymentContractForCase(member,resume);
+  const selected=selection==='new'&&(admin||!activePaymentContract(member))?null:contracts.find(contract=>contract.date===selection)||paymentContractForCase(member,resume);
   const baseQuery=query.replace(/&contract=[^&]*/,'');
-  const ready=resume&&transitionContractName(member).fullName&&paymentContractForCase(member,resume)?.ends;
+  const ready=resume&&!needsContinuation(member,resume,resume.period)&&transitionContractName(member).fullName&&paymentContractForCase(member,resume)?.ends;
   if(resume) key+=hidden('resume',resume.id);
-  const editableDates=admin||!selected||!selected.ends;
+  const editableDates=admin||!selected||!selected.ends&&!selected.archivedAt;
   const expired=selected?.ends&&selected.ends<moscowToday();
   const future=selected?.date>moscowToday();
   const fields=hidden('previousDate',selected?.date||'')+(selected&&!admin
@@ -548,21 +569,22 @@ function contractProfile(state,member,query,key='',admin=false) {
   ]),'Файлы ещё не прикреплены.',true):fileList(contractFiles);
   const savedDates=selected?'<p>'+esc(contractTypes[selected.type]||contractTypes.services)+'</p><p>Начало действия — '+esc(contractDate(selected.date))+
     (selected.ends?'. Окончание — '+esc(contractDate(selected.ends))+'.':'. Дата окончания не указана.')+'</p>':'';
-  const savedRecord=selected?.ends&&!expired&&!future?completedStep('Действующий договор от '+contractDate(selected.date),savedDates):
+  const savedRecord=selected?.archivedAt?details('Архивный договор от '+contractDate(selected.date),savedDates):
+    selected?.ends&&!expired&&!future?completedStep('Действующий договор от '+contractDate(selected.date),savedDates):
     selected?'<h3>'+(expired?'Истёкший договор':future?'Договор ещё не вступил в силу':'Данные договора')+'</h3>'+savedDates:'';
   const requisites=form(query,'requisites',Object.entries(requisitesFields).map(([name,label])=>
     input(label,name,'text',member.requisites?.[name],'maxlength="250"')).join(''),'Сохранить реквизиты',key);
   const requisitesComplete=Object.keys(requisitesFields).every(name=>member.requisites?.[name]);
   return renewalPanel(state,member,query,key,admin)+(ready?'<p><a class="button" href="'+route+'?case='+esc(resume.id)+'">Продолжить выплату</a></p>':'')+
     '<div id="contract-dates">'+block('Договоры','<p>Заказчик — '+esc(paymentCustomer)+'</p>'+
-    (contracts.length?'<p>'+contracts.map(contract=>getlink(contractDate(contract.date)+(contract.archivedAt?' (архив)':''),baseQuery+'&contract='+contract.date)).join(' · ')+' · '+getlink('Добавить договор',baseQuery+'&contract=new')+'</p>':'')+
+    (contracts.length?'<p>'+contracts.map(contract=>getlink(contractDate(contract.date)+(contract.archivedAt?' (архив)':''),baseQuery+'&contract='+contract.date)).join(' · ')+(admin?' · '+getlink('Добавить прежний договор',baseQuery+'&contract=new'):'')+'</p>':'')+
     savedRecord+
     (admin&&selected?details('Изменить тип договора',form(query,'contract-set-type',
       select('Тип договора','contractType',Object.entries(contractTypes),selected.type||'services'),
       'Сохранить тип',key+hidden('contractDate',selected.date))):'')+
     (editableDates?(admin&&selected?.ends?details('Исправить запись договора',form(query,'contract-details',fields,'Сохранить данные договора',key)):
       form(query,'contract-details',fields,'Сохранить данные договора',key)):'')+
-    (selected&&(!expired||admin)?form(query,'contract-upload',
+    (selected&&(!expired&&!selected.archivedAt||admin)?form(query,'contract-upload',
       input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"'),'Прикрепить договор',
       key+hidden('contractDate',selected.date),true):!selected?'<p class="muted">Файл договора можно прикрепить после сохранения дат.</p>':'')+
     contractFileList)+'</div>'+
@@ -815,8 +837,11 @@ function paymentTransitionPage(state,user,item,files) {
     'Подтвердить период',key+hidden('useSuggested','1')+hidden('start',period.start)+hidden('end',period.end)):'';
   const periodEditor=contractConfirmed?details('Указать фактический период',form(query,'save-transition-period',
     workDateInputs(contract,period?.start,period?.end,false,limits),'Сохранить период',key)):'';
+  const alternate=alternativePeriods(user,item).map(other=>details('Указать работы по договору от '+contractDate(other.date),
+    contractPeriodSummary(other)+form(query,'save-transition-period',workDateInputs(other,'','',false,limits),
+      'Сохранить период по этому договору',key+hidden('periodContract',other.date)))).join('');
   const periodBlock=(periodLabel?'<p>'+(suggestedPeriod?'Рекомендуемый период работ — ':'Период работ — ')+esc(periodLabel)+'</p>':'')+
-    contractPeriodSummary(contract)+'<p>'+editContractLink(contract,item)+'</p>'+workPeriodHint(contract)+confirmSuggestion+periodEditor;
+    contractPeriodSummary(contract)+'<p>'+editContractLink(contract,item)+'</p>'+workPeriodHint(contract)+confirmSuggestion+periodEditor+alternate;
   const numberHelp='<p class="muted">Укажите номер последнего акта по этому договору. Например, после акта № 4 следующий заказ и акт будут № 5.</p>';
   const numberBlock=(confirmedNumber?'<p>Номер заказа и акта № '+esc(confirmedNumber)+'</p>':'')+numberHelp+
     (fields?form(query,'save-transition-fields',fields,'Сохранить данные',key):'');
@@ -900,10 +925,10 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
     ? (cases.length>1?select('Выступление','paymentCase',cases.map(entry=>[entry.id,formatPeriod(entry)]),item?.id):'')
     : input('Месяц выплаты','period','month',period,'max="'+month()+'" required');
   const picker=selectable?'<form class="row" method="get" action="/finance/payments/">'+selectable+button('Показать',true)+'</form>':'';
-  if(!user.testRun&&renewal&&!renewal.renewal?.submission&&!reissue&&!paidReissue) {
+  if(!user.testRun&&renewal&&!reissue&&!paidReissue&&needsContinuation(user,item,period)) {
     const renewalKey=hidden('returnToPayment','1')+hidden('period',period)+(item?hidden('resume',item.id):'');
     const restartNotice=editable&&item?.paymentTransition?.restarted?
-      '<p class="notice" role="status">Заявка отозвана. Детализация нового комплекта откроется после отправки соглашения о пролонгации.</p>':'';
+      '<p class="notice" role="status">Заявка отозвана. Для продолжения оформите документы ниже.</p>':'';
     return '<h1>Ежемесячная выплата</h1>'+picker+restartNotice+renewalPanel(state,user,query,renewalKey,false,{includeHistory:false})+
       (item?paymentAttachments(state,item):'')+
       (care?'<p>'+getlink('Договоры и реквизиты','?tab=contract-profile'+(item?'&resume='+item.id:''))+'</p>':'');
@@ -1309,10 +1334,12 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
 }
 function adminHome(state,query,showPlan=false,viewer) {
   const {period,html}=monthPicker(query,showPlan?'plan':'contractors',defaultPayoutMonth(state));
+  const filter=query.get('continuation');
+  const statusFilter=!showPlan&&Object.hasOwn(continuationLabels,filter)?filter:'';
   const selectedGroup=query.get('group');
   const group=!showPlan&&Object.hasOwn(contractorCatalogs,selectedGroup)?selectedGroup:'';
   let planned=0, paid=0, remaining=0;
-  const rows=adminRows(state,period).filter(({user})=>!group||contractorGroups(user).includes(group)).map(({user,item})=>{
+  const rows=adminRows(state,period).filter(({user})=>(!group||contractorGroups(user).includes(group))&&(!statusFilter||continuation(user).status===statusFilter)).map(({user,item})=>{
     const {extra,amount}=paymentPlanAmount(user,item,period);
     const contract=paymentContractForCase(user,item);
     planned+=amount;
@@ -1325,18 +1352,24 @@ function adminHome(state,query,showPlan=false,viewer) {
       money(extra),money(amount),
       esc(statusLabel(state,item)),item?getlink('Открыть расчёт','?case='+item.id):'—'
     ];
+    if(!showPlan) {
+      const flow=continuation(user);
+      cells[2]=flow.contract?.date?contractDate(flow.contract.date):'—';
+      cells[3]=flow.contract?.ends?contractDate(flow.contract.ends):'—';
+      cells.splice(4,0,getlink(continuationLabels[flow.status],'?tab=people&person='+user.id+'#contract-renewal'));
+    }
     return {cells,amount,paid:Boolean(item?.paid)};
   });
   const contractorTable=(entries,empty)=>'<div class="smz-summary">'+table([
-    'Имя и фамилия','Группа','Начало договора','Окончание договора','Допработы','К выплате','Статус заявки','Расчёт'
+    'Имя и фамилия','Группа','Начало договора','Окончание договора',...(showPlan?[]:['Статус договора']),'Допработы','К выплате','Статус заявки','Расчёт'
   ],entries.map(entry=>entry.cells),empty,true)+'</div>';
   const contractors=block(showPlan?'Осталось оплатить подрядчикам':group?contractorCatalogs[group].label:'Подрядчики',
     contractorTable(showPlan?rows.filter(entry=>!entry.paid&&entry.amount>0):rows,
       showPlan?'Нет выплат к оплате.':'Подрядчиков пока нет.'));
-  if(!showPlan) return '<h1>Самозанятые</h1><div class="row">'+(group?html.replace('</form>',hidden('group',group)+'</form>'):html)+
+  if(!showPlan) return '<h1>Самозанятые</h1><div class="row">'+html.replace('<button',select('Статус договора','continuation',[['','Все статусы'],...Object.entries(continuationLabels)],statusFilter)+(group?hidden('group',group):'')+'<button')+
     '<a class="button" href="'+route+'?tab=people">Добавить самозанятого</a></div><p>'+
     [['','Все подрядчики'],...Object.entries(contractorCatalogs).map(([key,profile])=>[key,profile.label])]
-      .map(([id,label])=>group===id?'<strong>'+esc(label)+'</strong>':getlink(label,'?tab=contractors&period='+period+(id?'&group='+id:'')))
+      .map(([id,label])=>group===id?'<strong>'+esc(label)+'</strong>':getlink(label,'?tab=contractors&period='+period+(statusFilter?'&continuation='+statusFilter:'')+(id?'&group='+id:'')))
       .join(' · ')+'</p>'+contractors;
   const expenses=(state.expenses||[]).filter(entry=>entry.date.startsWith(period+'-'));
   const reimbursements=reimbursementTotals(expenses);

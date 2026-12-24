@@ -139,13 +139,13 @@ try {
   success(await post('admin','contract-details',{user:guest,contractDate:'2020-01-01',ends:'2020-01-31'}));
   const newContractForm=date=>{
     const form=new FormData();
-    for(const [key,value] of Object.entries({user:guest,previousDate:'2020-01-01',contractDate:date,
+    for(const [key,value] of Object.entries({user:guest,previousDate:'2020-01-01',previousEnd:'2020-01-31',contractDate:date,
       ends:'2021-02-01',contractType:'author',signedContract:'on'})) form.set(key,value);
     form.set('file',new Blob(['%PDF-1.7 fixture']),'author-contract.pdf');
     return form;
   };
-  assert.equal((await post('admin','contract-replace',newContractForm('2020-02-06'))).status,400);
-  assert.equal((await post('admin','contract-replace',newContractForm('2020-02-15'))).status,400);
+  assert.equal((await post('admin','contract-replace',newContractForm('2020-01-30'))).status,400);
+  assert.equal((await post('admin','contract-replace',newContractForm('2020-01-31'))).status,400);
   success(await post('admin','contract-replace',newContractForm('2020-02-14')));
   const registered=readPaymentState().users.find(user=>user.id===guest).contracts;
   assert.equal(registered.find(contract=>contract.date==='2020-01-01').ends,'2020-01-31');
@@ -1388,9 +1388,10 @@ try {
   });
   success(await post('admin','contract-details',{user:outlineOwner,contractDate:contractStart,ends:shiftContractDate(today,1),next:'9'}));
   const expiringPayment=await get('outline','?tab=calculations');
-  assert.match(expiringPayment,/contract-renewal-warning/);
-  assert.doesNotMatch(expiringPayment,/payout-steps|Детализировать услуги/);
+  assert.match(expiringPayment,/Новый договор/);
+  assert.doesNotMatch(expiringPayment,/name="newEnd"/);
   success(await post('admin','contract-details',{user:outlineOwner,contractDate:contractStart,ends:oldEnd,next:'9'}));
+  success(await post('admin','contract-choice',{user:outlineOwner,previousDate:contractStart,previousEnd:oldEnd,mode:'renewal'}));
   const expiredProfile=await get('outline',outlineProfile);
   assert.match(expiredProfile,/contract-renewal-warning/);
   assert.match(expiredProfile,/Ист[её]кший договор/iu);
