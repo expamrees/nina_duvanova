@@ -7,7 +7,25 @@ import {Readable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 
-import {workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
+import {continuation,needsContinuation,paymentContractForCase,workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
+
+test('continuation follows the work period and preserves previous submissions',()=>{
+  const old={date:'2023-01-01',ends:'2024-01-20',next:9,archivedAt:'archived'};
+  const current={date:'2024-02-01',ends:'2024-04-01',next:2};
+  const agreement={contractDate:current.date,previousEnds:current.ends,draftId:'draft'};
+  const member={contracts:[old,current],contractRenewals:[agreement]};
+  assert.equal(continuation(member,'2024-03-15').status,'soon');
+  assert.equal(needsContinuation(member,null,'2024-03','2024-03-15'),false);
+  assert.equal(continuation(member,'2024-04-02').mode,'replacement');
+  assert.equal(needsContinuation(member,null,'2024-04','2024-04-02'),true);
+  assert.equal(needsContinuation(member,null,'2024-03','2024-04-02'),false);
+  const oldCase={document:{contract:{date:old.date}},status:'receipt'};
+  assert.equal(paymentContractForCase(member,oldCase),old);
+  assert.equal(needsContinuation(member,oldCase,'2024-01','2024-04-02'),false);
+  agreement.submission={fileId:'sent'};
+  assert.equal(continuation(member,'2024-04-02').mode,'renewal');
+  assert.equal(needsContinuation(member,null,'2024-04','2024-04-02'),false);
+});
 
 const contract={date:'2024-01-01',ends:'2035-12-31',next:1};
 test('calendar boundary, gap, later start, contract and reverse editing',()=>{
@@ -110,6 +128,95 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.deepEqual(read().payoutWorkLinks[item.id],[link]);
     assert.equal((await request(url,update,staff)).status,303);
     assert.equal(read().payoutWorkLinks[item.id],undefined);
+
+    const archived={date:'2021-01-01',ends:'2025-01-01',archivedAt:'archived',next:14};
+    const previous={date:'2023-01-01',ends:'2024-01-01',next:9};
+    change(state=>{
+      state.users.find(u=>u.id==='other').contracts=[previous];
+      state.cases.push({...makeCase('other','2024-02'),workContractDate:previous.date});
+    });
+    const owner=()=>read().users.find(u=>u.id==='other');
+    change(state=>{
+      const u=state.users.find(u=>u.id==='other');
+      u.contracts.push(archived);
+      u.contractRenewals=[{contractDate:previous.date,previousEnds:previous.ends,draftId:'old-draft'}];
+    });
+    const archivePage=await request('/finance/contract-profile/?contract='+archived.date,null,other);
+    assert.ok(archivePage.html.includes('Архивный договор')&&!archivePage.html.includes('contract-renewal-prepare'));
+    const unblocked=await request('/finance/payments/?period=2023-12',null,other);
+    assert.ok(unblocked.html.includes('payout-steps')||unblocked.html.includes('Детализировать услуги'),unblocked.html.slice(-450));
+    const waiting=await request('/finance/payments/?period=2024-02',null,other);
+    assert.ok(waiting.html.includes('Ожидается новый договор')&&!waiting.html.includes('contract-renewal-prepare'));
+    const base={previousDate:previous.date,previousEnd:previous.ends};
+    const choose={...base,action:'contract-choice',mode:'renewal',user:'other'};
+    const offer=(action,fields={})=>{
+      const data=new FormData();
+      for(const [k,v] of Object.entries({action,user:'other',...base,contractType:'author',
+        contractDate:'2024-02-01',ends:'2035-12-31',...fields})) data.set(k,v);
+      data.set('file',new Blob(['%PDF-1.7 fixture']),'test.pdf');
+      return data;
+    };
+    const post=(fields,as=cookie)=>request('/smz/',fields,as);
+    const profile=async()=> (await request('/finance/contract-profile/',null,other)).html;
+    assert.equal((await post(choose,other)).status,400);
+    assert.equal((await post({...choose,action:'contract-renewal-prepare'},other)).status,400);
+    assert.equal((await post({...choose,action:'contract-details',previousDate:'',contractDate:'2024-02-01',ends:'2035-01-01'},other)).status,400);
+    assert.equal((await post(choose)).status,303);
+    assert.equal(continuation(owner()).mode,'renewal');
+    assert.equal((await post(offer('contract-offer'))).status,400);
+    assert.equal((await post({...choose,mode:'replacement'})).status,303);
+    assert.equal((await post(offer('contract-offer',{contractDate:previous.ends}))).status,400);
+    assert.equal((await post(offer('contract-offer'),other)).status,400);
+    const sent=await post(offer('contract-offer'));
+    assert.equal(sent.status,303,sent.html.slice(-450));
+    const file=continuation(owner()).proposal.file;
+    const registry=await request('/finance/contractors/?continuation=signature',null,cookie);
+    assert.ok(registry.html.includes('/contractors/other/'),registry.html.slice(-400));
+    assert.ok(!registry.html.includes('/contractors/worker/'));
+    const page=await profile();
+    assert.ok(page.includes('Скачать новый договор')&&!page.includes('contract-choice'),page.slice(-400));
+    assert.equal((await request('/smz/file/'+file,null,staff)).status,404);
+    assert.equal((await request('/smz/file/'+file,null,other)).status,200);
+    assert.equal((await post(choose)).status,400);
+    const sign=()=>offer('contract-sign',{offer:file,signedContract:'on',contractDate:'2024-01-01',contractType:'services'});
+    assert.equal((await post(sign(),staff)).status,400);
+    const signed=await post(sign(),other);
+    assert.equal(signed.status,303,signed.html.slice(-450));
+    assert.equal((await post(sign(),other)).status,400);
+    assert.equal(owner().contracts.length,3);
+    assert.deepEqual(owner().contracts[1],archived);
+    assert.equal(owner().contracts[0].next,9);
+    assert.equal(owner().contracts[2].next,1);
+    assert.equal(owner().contracts[2].type,'author');
+    assert.equal(owner().contracts[2].date,'2024-02-01');
+    assert.equal(read().cases.at(-1).workContractDate,'2024-02-01');
+    assert.equal(continuation(owner()).mode,'replacement');
+    // Simulate an existing agreement that the contractor submitted before the change.
+    change(state=>{
+      const u=state.users.find(u=>u.id==='other');
+      u.contracts[2].ends='2024-02-14';
+      u.contractRenewals=[{contractDate:'2024-02-01',previousEnds:'2024-02-14',draftId:'existing',submission:{fileId:'signed'}}];
+    });
+    const feb={previousDate:'2024-02-01',previousEnd:'2024-02-14',user:'other'};
+    assert.equal((await post({...feb,action:'contract-choice',mode:'replacement'})).status,400);
+    assert.equal((await post({...feb,action:'contract-renewal-return',draftId:'existing'})).status,303);
+    assert.equal(continuation(owner()).mode,'renewal');
+    assert.equal((await post({...feb,action:'contract-choice',mode:'replacement'})).status,303);
+    const later={...feb,contractDate:'2024-02-21',ends:'2035-02-21'};
+    assert.equal((await post(offer('contract-offer',later))).status,303);
+    const revoked=continuation(owner()).proposal.file;
+    assert.equal((await post({...feb,action:'contract-cancel-offer',offer:revoked})).status,303);
+    assert.equal((await post(offer('contract-sign',{...feb,offer:revoked,signedContract:'on'}),other)).status,400);
+    assert.equal((await post(offer('contract-replace',{...later,signedContract:'on'}))).status,303);
+    assert.equal(owner().contracts.length,4);
+    const draft=read().cases.at(-1);
+    const estimate=await post({case:draft.id,action:'start-payment-breakdown',period:draft.period,total:'5000'},other);
+    assert.equal(estimate.status,303,estimate.html.slice(-350));
+    const periodChange={case:draft.id,action:'save-transition-period',periodContract:later.contractDate,start:'2024-02-17',end:'2024-02-26'};
+    assert.equal((await post(periodChange,other)).status,400);
+    assert.equal((await post({...periodChange,start:'2024-02-21'},other)).status,303);
+    assert.equal(read().cases.at(-1).paymentTransition.contractDate,later.contractDate);
+    assert.equal(read().cases.at(-1).paymentTransition.actNumber.last,0);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

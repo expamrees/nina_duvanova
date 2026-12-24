@@ -102,7 +102,9 @@ export function paymentContractForCase(user,item) {
     if(covering) return covering;
   }
   const period=item?.period;
-  return (period&&available.find(contract=>contract.ends&&overlapsPaymentMonth(period,contract.date,contract.ends)))||available[0];
+  const matching=period?available.filter(c=>c.ends&&overlapsPaymentMonth(period,c.date,c.ends)):[];
+  if(matching.length>1) return matching.find(c=>periodOptions(period,moscowToday(),c).length)||matching[0];
+  return matching[0]||available[0];
 }
 
 export function periodWithinContract(contract,start,end) {
@@ -301,13 +303,52 @@ export function expiryMessage(contract,today=moscowToday()) {
 
 export const shiftContractDate=(date,days)=>new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 export const contractTypes={services:'Договор возмездного оказания услуг',author:'Договор авторского заказа'};
-export const newContractWindow=end=>({min:shiftContractDate(end,7),max:shiftContractDate(end,14)});
+export const newContractWindow=end=>({min:shiftContractDate(end,1),recommended:shiftContractDate(end,7)});
+
+export const continuationLabels={
+  active:'Договор действует',soon:'Скоро истекает',replacement:'Необходим новый договор',
+  renewal:'Необходима пролонгация',signature:'Ожидается подпись подрядчика',
+  received:'Документ получен',missing:'Нет срока договора',future:'Договор ещё не начался'
+};
+
+export function continuation(user,today=moscowToday()) {
+  const contract=activePaymentContract(user);
+  if(!contract?.ends) return {contract,status:'missing'};
+  const renewal=(user.contractRenewals||[]).findLast(entry=>!entry.archivedAt&&!entry.supersededAt&&entry.contractDate===contract.date&&entry.previousEnds===contract.ends);
+  const choice=contract.continuation?.ends===contract.ends?contract.continuation:null;
+  // Preserve submitted agreements even for accounts created before the choice was introduced.
+  const mode=(renewal?.submission||choice?.mode==='renewal')?'renewal':'replacement';
+  const proposal=choice?.proposal;
+  const status=renewal?.submission?'received':proposal?'signature':
+    today>contract.ends?mode:contract.date>today?'future':expiryMessage(contract,today)?'soon':
+    contract.receivedAt?'received':'active';
+  return {contract,renewal,mode,proposal,status,renewalDate:contract.ends};
+}
+
+export function needsContinuation(user,item,period,today=moscowToday()) {
+  const {contract,renewal}=continuation(user,today);
+  if(!contract?.ends||contract.ends>=today||renewal?.submission||item?.document||item?.paid||
+    (item&&!['draft','revision'].includes(item.status))) return false;
+  const dates=item?.workPeriod||item?.paymentTransition?.period||item?.documentDraft?.document;
+  const applicable=paymentContractForCase(user,item||{period});
+  if(dates?.start&&dates.end&&periodWithinContract(applicable,dates.start,dates.end)) return false;
+  // Allow a late submission for a month with a usable window under the previous contract.
+  return !periodOptions(period,today,applicable).length&&!alternativePeriods(user,item,today).length;
+}
+
+// A month may contain two signed contracts. Change the binding only on a fresh estimate.
+export function alternativePeriods(user,item,today=moscowToday()) {
+  if(item?.status!=='draft'||!item.paymentTransition?.regular||item.paymentTransition.reissue||
+    item.document||item.documentDraft||item.reports?.length||item.paid) return [];
+  const selected=paymentContractForCase(user,item);
+  return paymentContracts(user).filter(c=>!c.archivedAt&&!c.testFixture&&c.date!==selected?.date&&
+    periodOptions(item.period,today,c,MIN_MANUAL_WORK_DAYS).length);
+
+}
 
 export function renewalContext(user,today=moscowToday()) {
-  const contract=activePaymentContract(user);
-  if(!expiryMessage(contract,today)) return null;
-  const renewal=(user.contractRenewals||[]).findLast(entry=>!entry.archivedAt&&!entry.supersededAt&&entry.contractDate===contract.date&&entry.previousEnds===contract.ends);
-  return {contract,renewal,renewalDate:contract.ends};
+  const context=continuation(user,today);
+  return context.contract?.ends&&(context.renewal?.submission||context.proposal||expiryMessage(context.contract,today))?context:null;
 }
 
 export function renewalEnd(signingDate) {
