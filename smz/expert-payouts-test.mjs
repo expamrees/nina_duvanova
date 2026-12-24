@@ -81,7 +81,9 @@ test('expert profile matching, submission, review and payment',async()=>{
     const submitted=await request(link,[...fields,...matching]);
     assert.equal(submitted.status,303);
     const firstCookie=submitted.headers['Set-Cookie'].split(';')[0];
-    assert.match((await request(submitted.headers.Location,undefined,firstCookie)).html,/Подтвердите данные для акта/);
+    const receipt=await request(submitted.headers.Location,undefined,firstCookie);
+    assert.match(receipt.html,/Заявка отправлена/);
+    assert.doesNotMatch(receipt.html,/договор|accountDigits/i);
     assert.equal((await request(submitted.headers.Location)).status,404);
     const duplicate=await request(link,[...fields,...matching]);
     assert.equal(duplicate.headers.Location,link+'?sent=1');
@@ -90,7 +92,8 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal(application.owner,expert.id);
     assert.equal(application.submission.amount,350100);
     const pending=await request(plan,null,cookie);
-    assert.match(pending.html,/Ждём подпись эксперта/);
+    assert.match(pending.html,/>Заявка получена</);
+    assert.match(pending.html,/до подписания 3\s501,00/);
     assert.match(pending.html,/Сценарий вебинара &lt;Дыхание и движение&gt;/);
     assert.match(pending.html,new RegExp('expertProfile='+expert.id));
     const statusForm={expert:application.id,period:'2025-01'};
@@ -117,6 +120,13 @@ test('expert profile matching, submission, review and payment',async()=>{
       assert.equal((await request(page)).status,404);
       assert.equal((await request(page,undefined,otherSession)).status,404);
       assert.equal((await request(plan,{...planFields,action:'expert-prepare',purpose:'Образец'},cookie)).status,400);
+      const {expertContractKey}=await import('./payment-documents.mjs');
+      const issue={...planFields,action:'expert-create-act',contract:expertContractKey(terms)};
+      await request(plan,issue);
+      assert.ok(!read().expertPayouts.find(e=>e.id===entry.id).submission.document);
+      assert.equal((await request(plan,issue,cookie)).status,303);
+      assert.equal((await request(plan,issue,cookie)).status,400);
+      assert.equal((await request(page+'draft/',undefined,session)).status,404);
       const proof={action:'confirm-contract',contractNumber:terms.number,contractDate:terms.contractDate,accountDigits:terms.account.slice(-4)};
       const gated=await request(page,undefined,session);
       assert.doesNotMatch(gated.html,new RegExp(terms.number));
@@ -214,11 +224,29 @@ test('expert profile matching, submission, review and payment',async()=>{
     const payload=[...many,...Object.entries(identity),['selection',pick.selection]];
     assert.equal((await request(link,payload.map(([k,v])=>[k,k==='duration'?'0':v]))).status,400);
     assert.ok(!person().expertReservedNumber);
-    assert.equal((await request(link,payload)).status,303);
+    const sent=await request(link,payload);
+    assert.equal(sent.status,303);
+    const browser=sent.headers['Set-Cookie'].split(';')[0];
+    const saved=read().expertPayouts.at(-1),count=read().expertPayouts.length;
+    const received=await request(sent.headers.Location,undefined,browser);
+    assert.match(received.html,/Заявка отправлена/);
+    assert.doesNotMatch(received.html,/договор|accountDigits/i);
+    assert.match((await request(plan+'&expertStatus='+encodeURIComponent('Заявка получена'),null,cookie)).html,/Эфир 8/);
+    assert.match((await request('/finance/?period=2025-02',null,cookie)).html,/Полученные заявки за другие месяцы/);
+    assert.equal((await request(link,payload,browser)).headers.Location,sent.headers.Location);
+    assert.equal(read().expertPayouts.length,count);
+    assert.deepEqual(read().expertPayouts.at(-1),saved);
     assert.equal(person().expertReservedNumber,'ПЭ-7');
     assert.equal((await request(plan,{...fresh,action:'expert-profile',expert:person().id,contractDate:'2025-01-01'},cookie)).status,303);
     assert.equal(person().expertProfile.number,'ПЭ-7');
     assert.equal(person().expertProfile.nextDocumentNumber,'1');
+    // Simulate a previously saved submission with dates outside the contract.
+    change(state=>{state.users.find(u=>u.id===person().id).expertProfile.contractDate='2025-02-01';});
+    const oldPage=await request(sent.headers.Location,undefined,browser);
+    assert.match(oldPage.html,/Заявка отправлена/);
+    assert.doesNotMatch(oldPage.html,/договор|accountDigits/i);
+    assert.match((await request(plan+'&expertReady=missing',null,cookie)).html,/Эфир 8/);
+    assert.deepEqual(read().expertPayouts.at(-1),saved);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

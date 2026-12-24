@@ -26,7 +26,7 @@ import {applyConfirmedRosterGroups,completeVerifiedPatronymic,confirmedPosition,
 import {CARE_MAX_POSITIONS,CARE_MIN_POSITIONS,CARE_TOLERANCE,carePositionById,careRatesFor,sampleCareRows} from './care-services.mjs';
 import {MAX_PAYMENT_POSITIONS,paymentPositions} from './payment-documents.mjs';
 import {defaultPayoutMonth} from './payment-documents.mjs';
-import {activePaymentContract,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
+import {expertDocumentContracts,expertContractKey,activePaymentContract,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
 
 const prefix = '/smz';
 function requestsSettings() {
@@ -157,12 +157,6 @@ function saveExpertPdf(file,type,name) {
   db.prepare('INSERT INTO files VALUES (?,?)').run(fileId,bytes);
   return {id:fileId,type,name,at:stamp()};
 }
-function expertDocumentContracts(owner,lines) {
-  const profile=owner?.expertProfile;
-  if(!profile) return [];
-  return [profile,...(profile.history||[])].filter(contract=>contract.number&&clean(contract.contractDate||'')&&
-    (!contract.type||Object.hasOwn(contractTypes,contract.type))&&lines.every(row=>row.appearance>=contract.contractDate&&(!contract.ends||row.appearance<=contract.ends)));
-}
 function parseExpertLines(rows) {
   const today=moscowToday();
   let total=0;
@@ -197,7 +191,6 @@ function nextExpertNumber(state) {
     .map(c=>Number(c?.number?.trim().match(/^ПЭ\s*[-–—]\s*(\d+)$/iu)?.[1])||0);
   return 'ПЭ-'+(Math.max(6,...used)+1);
 }
-const expertContractKey=contract=>digest(JSON.stringify([contract.number,contract.contractDate,contract.type]));
 function makeExpertDocument(state,request,owner,contractKey,{demo=false}={}) {
   const submission=request.submission;
   const lines=submission.lines;
@@ -700,7 +693,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
-  if(['expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-demo-document'].includes(action)) {
+  if(['expert-create-act','expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-demo-document'].includes(action)) {
     need(admin,'Выплаты гостям-экспертам ведёт администратор');
     const period=get('period',7);
     const planLocation='?tab=plan'+(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)?'&period='+period:'');
@@ -769,6 +762,17 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const request=(state.expertPayouts||[]).find(entry=>entry.id===get('expert'));
     const submission=request?.submission;
     need(submission,'Заявка гостя-эксперта не найдена');
+    if(action==='expert-create-act') {
+      need(submission.selfService&&!submission.demo&&!submission.document&&!submission.expertSignature&&!submission.paid&&!submission.prepared,
+        'Заявка уже изменилась. Обновите план выплат');
+      const owner=state.users.find(user=>user.id===request.owner);
+      const contract=expertDocumentContracts(owner,submission.lines).find(entry=>expertContractKey(entry)===get('contract'));
+      need(contract,'Сверьте договор с датами выступлений в карточке эксперта');
+      if(request.confirmedContract!==expertContractKey(contract)) delete request.confirmedContract;
+      makeExpertDocument(state,request,owner,expertContractKey(contract));
+      delete submission.returned;
+      return {location:'?tab=plan&period='+submission.period+'#expert-registry'};
+    }
     if(action==='expert-demo-document') {
       need(submission.demo,'Действие доступно для демонстрационного черновика');
       const owner=state.users.find(entry=>entry.id===request.owner);
@@ -2439,7 +2443,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
           const proved=accountVerified||Boolean(entry.confirmedContract);
           if(download) {
             if(req.method!=='GET') return reply(405,'','text/plain',{Allow:'GET',...pageHeaders});
-            if(!proved) return reply(404,'Документ недоступен','text/plain',pageHeaders);
+            if(!proved||(!accountVerified&&sub.document?.contractKey&&entry.confirmedContract!==sub.document.contractKey)) return reply(404,'Документ недоступен','text/plain',pageHeaders);
             const id=({draft:sub.document?.file,signed:sub.expertSignature?.file,final:sub.finalSignature?.file})[download];
             const file=id&&state.files.find(item=>item.id===id);
             const stored=file&&db.prepare('SELECT bytes FROM files WHERE id=?').get(id);
@@ -2453,7 +2457,11 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
             contracts:allowedContracts(current,expert,accountVerified).map(contract=>({
             key:expertContractKey(contract),number:contract.number,date:contract.contractDate,type:contract.type||'services',
           }))});
-          if(req.method==='GET') return pageFor(200,model(entry,owner));
+          if(req.method==='GET') {
+            if(!sub.document&&!sub.returned&&!entry.confirmedContract)
+              return pageFor(200,{entry,receipt:true});
+            return pageFor(200,model(entry,owner));
+          }
           need(req.method==='POST'&&req.headers.origin===origin,'Откройте акт и отправьте форму из этого окна');
           const {data,upload}=await payload(req);
           if(text(data,'action')==='confirm-contract') withThrottle(req,'expert-contract-proof',owner.id);
@@ -2466,17 +2474,20 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
               need(!submission.paid&&!submission.expertSignature,'Комплект уже передан на оплату');
               const action=text(data,'action');
               const accountVerified=verified?.id===actor.id;
+              need(submission.document||submission.returned||request.confirmedContract,'Заявка отправлена организатору. Повторно заполнять её не нужно.');
               if(action==='confirm-contract') {
                 const number=text(data,'contractNumber',250), date=text(data,'contractDate',10);
                 const bank=actor.requisites?.account||'';
                 const matches=expertDocumentContracts(actor,submission.lines).filter(contract=>
                   expertNameKey(contract.number)===expertNameKey(number)&&contract.contractDate===date);
-                need(matches.length===1&&(!/^\d{20}$/.test(bank)||bank.slice(-4)===text(data,'accountDigits',5)),
+                need(matches.length===1&&(!submission.document?.contractKey||submission.document.contractKey===expertContractKey(matches[0]))&&(!/^\d{20}$/.test(bank)||bank.slice(-4)===text(data,'accountDigits',5)),
                   'Сверьте номер и дату договора и последние четыре цифры счёта, если это поле показано');
                 request.confirmedContract=expertContractKey(matches[0]);
                 return;
               }
               need(accountVerified||request.confirmedContract,'Подтвердите данные договора перед формированием документов');
+              if(submission.document?.contractKey&&!accountVerified) need(request.confirmedContract===submission.document.contractKey,
+                'Проверьте данные для доступа к акту');
               if(action==='generate') {
                 const lines=parseExpertLines(expertRowsFromForm(data));
                 const period=lines.map(row=>row.appearance).sort().at(-1).slice(0,7);

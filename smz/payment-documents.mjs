@@ -356,3 +356,13 @@ export function renderPaymentPdf(document) {
   }
   return result.stdout;
 }
+
+export function expertDocumentContracts(owner,lines) {
+  const clean=date=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
+  const profile=owner?.expertProfile;
+  if(!profile) return [];
+  return [profile,...(profile.history||[])].filter(contract=>contract.number&&clean(contract.contractDate||'')&&
+    (!contract.type||Object.hasOwn(contractTypes,contract.type))&&lines.every(row=>row.appearance>=contract.contractDate&&(!contract.ends||row.appearance<=contract.ends)));
+}
+export const expertContractKey=contract=>createHash('sha256')
+  .update(JSON.stringify([contract.number,contract.contractDate,contract.type])).digest('hex');
