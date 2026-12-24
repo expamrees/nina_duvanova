@@ -31,6 +31,51 @@ export const isAccountant = user => user.role==='admin' || Boolean(user.accounta
 export const usesServiceRates = (user, work) => Boolean(user.contracts?.length || work.some(row=>row.unit||row.flatService));
 export const serviceDays = (start,end) => (Date.parse(end)-Date.parse(start))/86400000+1;
 export const overlapsPaymentMonth = (period,start,end) => start.slice(0,7)<=period&&end.slice(0,7)>=period;
+function recordedPeriod(entry) {
+  const stage=entry.paymentTransition;
+  const report=['draft','revision'].includes(entry.status)?null:entry.reports?.at(-1);
+  const rows=(report?.work?.length?report.work:entry.work||[]).filter(row=>row.amount>0&&row.start&&row.end);
+  return [entry.document,stage?.period,entry.workPeriod,entry.documentDraft?.document,
+    entry.workSource,entry.careSource,entry.copySource,rows.length&&{
+      start:rows.map(row=>row.start).sort()[0],end:rows.map(row=>row.end).sort().at(-1)
+    }].find(value=>value?.start&&value.end&&Number.isFinite(serviceDays(value.start,value.end))&&value.end>=value.start);
+}
+
+export function workWindow(state,item) {
+  if(!item?.owner||item.label||!item.period) return {};
+  let previous,next;
+  for(const entry of state?.cases||[]) {
+    if(entry.owner!==item.owner||entry.label||entry===item||item.id&&item.id===entry.id||
+      entry.period===item.period||entry.status==='cancelled') continue;
+    const dates=recordedPeriod(entry);
+    if(!dates) continue;
+    if(entry.period<item.period&&(!previous||dates.end>previous.end)) previous=dates;
+    if(entry.period>item.period&&(!next||dates.start<next.start)) next=dates;
+  }
+  const first=item.period+'-01';
+  const earliest=previous?[first,shiftContractDate(previous.end,5)].sort().at(-1):first;
+  return {previous,next,earliest,preferredEnd:previous&&shiftContractDate(previous.end,7),
+    latest:next&&shiftContractDate(next.start,-5)};
+}
+
+export function windowIssue({previous,next,earliest,latest},start,end) {
+  if(earliest&&start<earliest) return (previous?'Предыдущий период закончился '+contractDate(previous.end)+'. ':'')+
+    'Начать работы можно с '+contractDate(earliest)+'. Проверьте расчётный месяц и интервал в 5 дней.';
+  if(latest&&end>latest) return 'Следующий период начинается '+contractDate(next.start)+'. Завершите работы не позднее '+contractDate(latest)+'.';
+  return '';
+}
+
+export function parseWorkLinks(value) {
+  const links=[...new Set(value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean))];
+  if(value.length>10000||links.length>20) throw new Error('Добавьте до 20 ссылок, всего до 10 000 символов.');
+  for(const link of links) {
+    const url=URL.canParse(link)?new URL(link):null;
+    if(!url||!/^https?:\/\//i.test(link)||url.username||url.password||/[\s\\\x00-\x1f]/.test(link))
+      throw new Error('Проверьте ссылку № '+(links.indexOf(link)+1)+'. Вставьте полный адрес с https:// или http://, по одному на строке.');
+  }
+  return links;
+}
+
 export const wholeRubleRows = rows => rows.every(row=>row.amount%100===0&&(row.price??0)%100===0&&
   (row.components||[]).every(component=>component.amount%100===0));
 export const roundUnitPrice = price=>Number.isSafeInteger(price)&&price>0&&price%1000===0;
@@ -119,8 +164,9 @@ export function transitionDetails(item,user,state) {
   const observed=dated.length?{start:dated.map(row=>row.start).sort()[0],end:dated.map(row=>row.end).sort().at(-1)}:null;
   const contract=transitionContract(item,user);
   const inferred=observed&&serviceDays(observed.start,observed.end)>=3&&serviceDays(observed.start,observed.end)<=maximumWorkDays(contract)?observed:null;
+  const limits=workWindow(state,item);
   const knownPeriod=[stage.period,item.workPeriod,source?.start?{start:source.start,end:source.end}:null,inferred].find(value=>{
-    if(!value) return false;
+    if(!value||windowIssue(limits,value.start,value.end)) return false;
     const days=serviceDays(value.start,value.end);
     return days>=3&&days<=maximumWorkDays(contract)&&(user.testRun||value.end<=today)&&overlapsPaymentMonth(item.period,value.start,value.end)&&
       periodWithinContract(contract,value.start,value.end);
@@ -145,7 +191,7 @@ export function transitionDetails(item,user,state) {
     rows.reduce((sum,row)=>sum+row.amount,0)===stage.amount};
 }
 
-function periodOptions(period,today,contract,minimum=3) {
+function periodOptions(period,today,contract,minimum=3,limits={}) {
   if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)||period>today.slice(0,7)) return [];
   if(!contract?.date||!contract.ends) return [];
   const [year,month]=period.split('-').map(Number);
@@ -157,10 +203,11 @@ function periodOptions(period,today,contract,minimum=3) {
     for(let days=minimum;days<=maximumWorkDays(contract);days++) {
       const start=end-(days-1)*day;
       const range={start:format(start),end:format(end)};
-      if(periodWithinContract(contract,range.start,range.end)) options.push(range);
+      if(start>=first&&!windowIssue(limits,range.start,range.end)&&periodWithinContract(contract,range.start,range.end)) options.push(range);
     }
   }
-  return options;
+  const preferred=limits.preferredEnd?options.filter(range=>range.start<=limits.preferredEnd):[];
+  return preferred.length?preferred:options;
 }
 
 function pickPeriod(options,seed,used=new Set()) {
@@ -176,7 +223,7 @@ function assignedPeriod(state,item,user,today) {
   const choices=[item,...applications].map(entry=>{
     const person=entry.id===item.id?user:users.get(entry.owner);
     const contract=transitionContract(entry,person);
-    return {entry,options:contract?periodOptions(entry.period,today,contract):[]};
+    return {entry,options:contract?periodOptions(entry.period,today,contract,3,workWindow(state,entry)):[]};
   }).sort((a,b)=>a.options.length-b.options.length||a.entry.id.localeCompare(b.entry.id));
   const used=new Set();
   for(const {entry,options} of choices) {
@@ -187,8 +234,8 @@ function assignedPeriod(state,item,user,today) {
   return null;
 }
 
-export function proposedWorkPeriod(period,today=moscowToday(),contract,seed=period,minimum=3) {
-  return pickPeriod(periodOptions(period,today,contract,minimum),seed);
+export function proposedWorkPeriod(period,today=moscowToday(),contract,seed=period,minimum=3,limits={}) {
+  return pickPeriod(periodOptions(period,today,contract,minimum,limits),seed);
 }
 
 const entrepreneurPrefix=/^(?:ИП|И\.\s*П\.|[Ии]ндивидуальный\s+[Пп]редприниматель)(?=[\s,:—–-])[\s,:—–-]*/u;
@@ -285,7 +332,7 @@ export function paymentPurpose(document) {
 export function paymentDocumentName(document, suffix='') {
   const name=document.contractorName||personalContractName(document.requisites.fullName);
   const surname=name.lastName.replace(/[^\p{L}\p{M}\s’'-]/gu,'').trim()||'Исполнитель';
-  return `Заказ и акт №${document.number} — ${surname} — ${contractDate(document.createdDate)}${suffix}.pdf`;
+  return `${document.kind==='expertAct'?'Акт оказанных услуг':'Заказ и акт'} №${document.number} — ${surname} — ${contractDate(document.createdDate)}${suffix}.pdf`;
 }
 export function renderPaymentPdf(document) {
   const renderer=fileURLToPath(new URL('./payment-pdf.py',import.meta.url));
@@ -309,3 +356,13 @@ export function renderPaymentPdf(document) {
   }
   return result.stdout;
 }
+
+export function expertDocumentContracts(owner,lines) {
+  const clean=date=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
+  const profile=owner?.expertProfile;
+  if(!profile) return [];
+  return [profile,...(profile.history||[])].filter(contract=>contract.number&&clean(contract.contractDate||'')&&
+    (!contract.type||Object.hasOwn(contractTypes,contract.type))&&lines.every(row=>row.appearance>=contract.contractDate&&(!contract.ends||row.appearance<=contract.ends)));
+}
+export const expertContractKey=contract=>createHash('sha256')
+  .update(JSON.stringify([contract.number,contract.contractDate,contract.type])).digest('hex');

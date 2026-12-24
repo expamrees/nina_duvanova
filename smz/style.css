@@ -437,3 +437,9 @@ form:has([data-payment-breakdown]) button:disabled{opacity:.55;cursor:default}
 @media(max-width:480px){
   .transcriber-history li{flex-wrap:wrap;gap:6px}
 }
+
+.work-window{margin:1rem 0;padding:1rem 1.15rem;border:1px solid #e6be65;border-left:5px solid #b47509;border-radius:12px;background:#fff7df;color:#593600;line-height:1.55}
+.work-window strong,.work-window b{display:block}
+.work-window strong{font-size:1.16rem;margin-bottom:.3rem}
+.work-window b{margin-top:.4rem}
+.work-links{overflow-wrap:anywhere;padding-left:1.25rem}

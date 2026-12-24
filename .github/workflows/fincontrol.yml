@@ -19,6 +19,6 @@ jobs:
         with:
           node-version: '24'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-reportlab fonts-dejavu-core
-      - run: node --test smz/expert-payouts-test.mjs
+      - run: node --test smz/expert-payouts-test.mjs smz/work-window-test.mjs
         env:
           SMZ_PDF_PYTHON: /usr/bin/python3

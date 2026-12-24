@@ -837,7 +837,7 @@ try {
   assert.deepEqual(proposedWorkPeriod('2024-02','2026-11-19',{date:'2024-02-27',ends:'2024-02-29'}),{start:'2024-02-27',end:'2024-02-29'});
   assert.equal(proposedWorkPeriod('2026-11','2026-11-02'),null);
   const shortContract={date:'2026-10-31',ends:'2026-11-02'};
-  assert.deepEqual(proposedWorkPeriod('2026-11','2026-11-20',shortContract),{start:'2026-10-31',end:'2026-11-02'});
+  assert.equal(proposedWorkPeriod('2026-11','2026-11-20',shortContract),null);
   assert.equal(proposedWorkPeriod('2026-11','2026-11-20',{...shortContract,ends:'2026-10-31'}),null);
   const roster={users:[],cases:[]};
   for(let index=0;index<12;index++) {
@@ -850,6 +850,9 @@ try {
   assert.equal(new Set(periods.map(({start,end})=>start+'/'+end)).size,12);
   assert.ok(periods.every(({start,end})=>serviceDays(start,end)>=3&&serviceDays(start,end)<=11&&end<='2025-01-15'));
   roster.cases[0].workPeriod={start:'2024-12-29',end:'2025-01-02'};
+  const adjusted=transitionDetails(roster.cases[0],roster.users[0],roster);
+  assert.ok(adjusted.suggestedPeriod&&adjusted.period.start>='2025-01-01');
+  roster.cases[0].workPeriod={start:'2025-01-01',end:'2025-01-04'};
   assert.deepEqual(transitionDetails(roster.cases[0],roster.users[0],roster).period,roster.cases[0].workPeriod);
   assert.ok(periodWithinContract(shortContract,'2026-10-31','2026-11-02'));
   assert.equal(periodWithinContract(shortContract,'2026-10-31','2026-11-03'),false);
