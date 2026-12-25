@@ -248,6 +248,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.match((await request(plan+'&expertReady=missing',null,cookie)).html,/Эфир 8/);
     assert.deepEqual(read().expertPayouts.at(-1),saved);
   } finally {
+    if(database)(await import('./store.mjs')).originalsDb().close();
     database?.close();
     rmSync(directory,{recursive:true,force:true});
   }

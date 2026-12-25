@@ -698,6 +698,26 @@ export const contractForms = {
 contractForms.ip=contractForms.services;
 
 // Replacement dates are inclusive. This read-only summary never reassigns payments.
+// Correct a placeholder only if it has exactly one unsigned first set.
+export function unsignedFirstSet(state,user,entries){
+  const c=activePaymentContract(user);
+  if(!c||c.receivedAt||c.next!==2||user.testRun||!c.ends||
+    user.contractRenewals?.some(r=>r.contractDate===c.date&&(r.submission||r.approvedAt))||
+    state.files.some(f=>f.owner===user.id&&f.type==='contract'&&(!f.contractDate||f.contractDate===c.date)))return;
+  const cases=state.cases.filter(t=>t.owner===user.id&&t.status!=='cancelled'&&paymentContractForCase(user,t)?.date===c.date);
+  const t=cases[0],d=t?.document;
+  if(cases.length!==1||t.status!=='signature'||t.paid||!t.contractorFirst||d?.number!==1||
+    d.contract?.date!==c.date||!d.orderDate||!d.start||!d.end||!d.services?.length||!amountsMatch(d.services,d.total)||
+    t.paymentRevisions?.some(r=>r.files?.some(f=>['signed','act','payment','receipt'].includes(f.type))))return;
+  const files=state.files.filter(f=>f.item===t.id&&f.type!=='calculation');
+  if(files.length!==1||files[0].type!=='generated-act'||files[0].owner!==user.id)return;
+  try{
+    if(entries().some(f=>!f.excluded&&f.owner===user.id&&
+      (f.kind==='contract'&&(!f.contract||f.contract===c.date)||f.item===t.id&&f.type!=='generated-act'&&f.kind!=='calculation')))return;
+  }catch{return}
+  return {item:t,file:files[0]};
+}
+
 export function replacementTimeline(state,user,db){
   const valid=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
   const previous=activePaymentContract(user);

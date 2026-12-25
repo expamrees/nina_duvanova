@@ -1,5 +1,5 @@
-import {archiveIndex,docKinds,docStatus,selectOriginals,originalsDb} from './store.mjs';
-import {replacementTimeline,workWindow,windowIssue} from './payment-documents.mjs';
+import {archiveEntries,archiveIndex,docKinds,docStatus,selectOriginals,originalsDb} from './store.mjs';
+import {unsignedFirstSet,replacementTimeline,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {db,digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
 import {analyticsPage} from './analytics-view.mjs';
@@ -523,6 +523,19 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
           input('Заказчик · ИП и полное ФИО','customerName','text',org.name||paymentCustomer,'required maxlength="160"')+
           area('Реквизиты заказчика · адрес, ИНН, ОГРНИП, банк и почта','customerDetails',org.details||'','required maxlength="1600"')+
           area('Исполнитель · адрес, паспорт или ОГРНИП, почта','personalDetails','','required maxlength="1600"');
+        const fix=unsignedFirstSet(state,member,archiveEntries);
+        if(fix){
+          const d=fix.item.document;
+          const fields=generate.replace(replacementField('Дата договора',timeline),
+            input('Дата нового договора','contractDate','date',d.orderDate,'required'));
+          current+='<section id="correct-agreement" class="block"><h3>Исправить дату договора и переоформить комплект №1</h3>'+
+            '<p>Файл договора от '+contractDate(contract.date)+' отсутствует. Заказ от '+contractDate(d.orderDate)+' и акт от '+contractDate(d.actDate)+
+            ' на '+money(d.total)+' ещё не подписаны. После подписания нового договора прежняя запись уйдёт в архив. Сумма, работы и номер сохранятся.</p>'+
+            form(query,'contract-offer',fields+
+            '<button type="submit" class="secondary" name="preview" value="1" formtarget="_blank" formnovalidate>Проверить новый договор</button>'+
+            check('Подтверждаю, что прежняя дата ошибочна и договор по ней не подписан','correctDate',false,true),
+            'Передать исправленный договор на подпись',identity+hidden('generate','1')+hidden('correctFile',fix.file.id))+'</section>';
+        }
         current+='<h3>Новый договор · '+esc(member.requisites?.fullName||member.name)+'</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
           '<p>Проверьте ФИО исполнителя и банковские реквизиты в карточке. В PDF они подставляются автоматически. Для ИП обращение выбирается автоматически.</p>'+
           replacementSummary(member,contract,timeline)+form(query,'contract-offer',generate+
@@ -596,7 +609,8 @@ function contractProfile(state,member,query,key='',admin=false) {
     input('Дата окончания действия договора','ends','date',selected?.ends,admin?'':'required')+
     (admin?input('Следующий номер комплекта','next','number',selected?.next,'min="1"'):'');
   const contractFiles=state.files.filter(file=>file.owner===member.id&&file.type==='contract'&&
-    (!selected||!file.contractDate||file.contractDate===selected.date));
+    (!selected||file.contractDate===selected.date));
+  const undated=selected?state.files.filter(f=>f.owner===member.id&&f.type==='contract'&&!f.contractDate):[];
   const contractFileList=admin?table(['Файл','Добавлен','Подписи'],contractFiles.map(file=>[
     getlink(file.name,'file/'+file.id),date(file.at),
     '<p>'+(file.signatureVerified?'Подписи подтверждены':'Подписи не проверены')+'</p>'+
@@ -628,7 +642,7 @@ function contractProfile(state,member,query,key='',admin=false) {
       form(query,'contract-upload',input('Экземпляр с обеими подписями','file','file','','required accept=".pdf"')+
         check('Я подписал договор и проверил обе подписи','bothSigned',false,true),
         'Сохранить подписанный PDF',key+hidden('contractDate',selected.date),true)):'')+
-    contractFileList)+'</div>'+
+    contractFileList+(undated.length?details('Договоры без привязки к дате',fileList(undated)):''))+'</div>'+
     '<div id="contract-requisites">'+(requisitesComplete?completedStep('Реквизиты самозанятого заполнены',requisites):
       block('Реквизиты самозанятого',requisites))+'</div>';
 }
@@ -767,7 +781,7 @@ function memberPage(state,query,admin) {
   if(member&&!admin.testRun) {
     html+=block('Права бухгалтера',form(q,'accountant-access',check('Может проверять и оформлять выплаты','accountant',member.accountant),'Сохранить права',key));
   }
-  if(member?.role==='staff') html+=contractProfile(state,member,q,key,true);
+  if(member?.role==='staff') html+=(admin?.role==='admin'&&!admin.testRun?latestAgreement(state,member,contractArchive()):'')+contractProfile(state,member,q,key,true);
   if(!fromTarget&&member?.role==='staff'&&!admin.testRun) {
     html+=block('Открыть расчёт',form(q,'case',input('Месяц','period','month',month(),'required')+
       (member.guest?input('Название выступления','label','text','','required')+input('Дата выступления','appearance','date','','required'):''),'Открыть расчёт',key)+
@@ -819,6 +833,9 @@ function workPage(state,user,query) {
   const start=shared?.start||paidRows.map(row=>row.start).sort()[0];
   const end=shared?.end||paidRows.map(row=>row.end).sort().at(-1);
   const contract=paymentContractForCase(user,item||{period});
+  const correctionOffer=continuation(user).proposal;
+  if(item&&correctionOffer?.correctItem===item.id)return block('Сначала подпишите исправленный договор',
+    getlink('Перейти к договору','?tab=contract-profile')+'<p>После подписания заказ и акт №1 обновятся автоматически.</p>');
   const limits=workWindow(state,item||{owner:user.id,period});
   const suggestion=contract?.ends?proposedWorkPeriod(period,moscowToday(),contract,user.id,MIN_MANUAL_WORK_DAYS,limits):null;
   const issue=shared&&windowIssue(limits,start,end);
@@ -1044,6 +1061,9 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
     activeTransition?.period||activeSource?.period||defaultPeriod);
   const item=selected||cases.find(entry=>entry.id===params.get('paymentCase'))||
     (user.guest?cases[0]:cases.find(entry=>entry.period===period&&!entry.label));
+  const correctionOffer=continuation(user).proposal;
+  if(item&&correctionOffer?.correctItem===item.id)return block('Сначала подпишите исправленный договор',
+    getlink('Перейти к договору','?tab=contract-profile')+'<p>После подписания заказ и акт №1 обновятся автоматически.</p>');
   const limits=workWindow(state,item||{owner:user.id,period});
   const report=item?.reports.at(-1);
   const status=item?.status||'draft';
@@ -1471,7 +1491,29 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     otherInbox+filter+requestTable(visible.filter(entry=>!entry.submission.paid).sort((a,b)=>String(b.submission.at).localeCompare(String(a.submission.at))))+(paid.length?details('Оплачено · '+paid.length,requestTable(paid)):'')+
     profileEditor+details('Реестр экспертов · '+experts.length,registry)+importPanel)+'</div>';
 }
+function contractArchive(){
+  try{return archiveEntries().filter(f=>!f.excluded&&f.kind==='contract'&&f.owner&&f.actual&&f.actual===f.size)}
+  catch{return null}
+}
+function latestAgreement(state,member,archive){
+  const active=activePaymentContract(member);
+  const c=active||paymentContracts(member).find(row=>!row.testFixture);
+  const profile='?tab=people&person='+encodeURIComponent(member.id);
+  if(!c?.date)return '<br><small>'+getlink('Договор не указан',profile)+'</small>';
+  const entries=new Set(state.files.filter(f=>f.type==='contract'&&f.owner===member.id&&f.contractDate===c.date).map(f=>'live-'+f.id));
+  for(const f of archive||[])if(f.owner===member.id&&f.contract===c.date&&f.batch!=='portal')entries.add(f.id);
+  const links=[...entries].reverse().map((id,i)=>{
+    const key=encodeURIComponent(id);
+    return '<a target="_blank" rel="noopener" href="'+route+'original?open=1&amp;id='+key+'">Открыть'+(entries.size>1?' '+(i+1):'')+'</a> · '+getlink('Скачать','original?id='+key);
+  });
+  const title=(active?'Последний договор':'Архивный договор')+' от '+contractDate(c.date)+(c.ends?' до '+contractDate(c.ends):'');
+  return '<br><small>'+getlink(title,profile+'&contract='+c.date)+'<br>'+
+    (links.join('<br>')||(archive?'Файл за эту дату не найден':'Архив недоступен')+' · '+getlink('Проверить',profile+'&contract='+c.date+'#contract-dates'))+'</small>';
+}
+
 function adminHome(state,query,showPlan=false,viewer) {
+  const showLatest=viewer?.role==='admin'&&!viewer.testRun;
+  const archive=showLatest?contractArchive():null;
   const {period,html}=monthPicker(query,showPlan?'plan':'contractors',defaultPayoutMonth(state));
   const filter=query.get('continuation');
   const statusFilter=!showPlan&&Object.hasOwn(continuationLabels,filter)?filter:'';
@@ -1485,7 +1527,7 @@ function adminHome(state,query,showPlan=false,viewer) {
     paid+=item?.paid?.amount||0;
     remaining+=Math.max(0,amount-(item?.paid?.amount||0));
     const cells=[
-      getlink(user.name,'?tab=people&person='+user.id)+(!user.active?'<br><small>Аккаунт отключён</small>':!canFinance(user)?'<br><small>Доступ к финансам отключён</small>':'')+(item?.label?'<br><small>'+esc(item.label)+'</small>':''),
+      getlink(user.name,'?tab=people&person='+user.id)+(showLatest?latestAgreement(state,user,archive):'')+(!user.active?'<br><small>Аккаунт отключён</small>':!canFinance(user)?'<br><small>Доступ к финансам отключён</small>':'')+(item?.label?'<br><small>'+esc(item.label)+'</small>':''),
       contractorGroups(user).map(id=>esc(contractorCatalogs[id].label)).join(', ')||(user.guest?'Гость клуба':'Команда'),
       contract?.date?esc(contractDate(contract.date)):'—',contract?.ends?esc(contractDate(contract.ends)):'—',
       money(extra),money(amount),

@@ -178,7 +178,7 @@ test('contractor and administrator access through payment routes',async()=>{
       assert.equal((await batch('wrong')).added,undefined);
       assert.equal((await batch(checked.hash)).added,1);
       assert.equal((await batch(checked.hash)).added,0);
-      originalsDb().close();
+
     }
     const link='https://example.test/private-work';
     const start=await request('/smz/',{action:'start-payment-breakdown',period:'2025-01',total:'5000',workLinks:link},staff);
@@ -377,7 +377,47 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal((await post(finalCopy(),other)).status,400);
     assert.equal((await post(finalCopy())).status,303);
     assert.ok(read().files.some(f=>f.type==='contract'&&f.owner==='other'&&f.contractDate===first.contractDate&&f.signatureVerified));
+    {
+    const old='2026-01-03',start='2026-01-10';
+    change(state=>{
+      const u=state.users.find(u=>u.id==='other');
+      u.contracts=[{date:old,ends:'2027-01-03',type:'services',next:2}];
+      state.cases=state.cases.filter(c=>c.owner!==u.id);
+      const t=makeCase(u.id,'2026-01');
+      Object.assign(t,{status:'signature',paymentTransition:{amount:10000,contractDate:old},contractorFirst:true,document:{number:1,contract:{date:old,type:'services',customer:generate.customerName},
+        orderDate:start,createdDate:'2026-01-18',start,end:'2026-01-16',actDate:'2026-01-18',flatServices:true,
+        requisites:u.requisites,services:[{start,end:'2026-01-16',title:'Проверка',name:'Проверка',quantity:1,price:10000,unit:'текст',amount:10000}],total:10000}});
+      state.cases.push(t);
+      state.files.push({id:'firstdoc',type:'generated-act',owner:u.id,item:t.id,name:'old.pdf'});
+    });
+    const data={...generate,previousDate:old,previousEnd:'2027-01-03',contractDate:start,correctFile:'firstdoc',correctDate:'on'};
+    const card=()=>request('/finance/contractors/other/',null,cookie);
+    assert.ok((await card()).html.includes('correct-agreement'));
+    assert.equal((await post({...data,contractDate:'2026-01-11'})).status,400);
+    const proposed=await post(data);
+    assert.equal(proposed.status,303,proposed.html.slice(-450));
+    const project=continuation(owner()).proposal;
+    const target=()=>read().cases.find(c=>c.owner==='other');
+    assert.equal(target().document.contract.date,old);
+    const accept=()=>post(offer('contract-sign',{previousDate:old,previousEnd:data.previousEnd,offer:project.file,signedContract:'on'}),other);
+    change(state=>state.cases.find(c=>c.owner==='other').paid={amount:10000});
+    assert.equal((await accept()).status,400);
+    change(state=>delete state.cases.find(c=>c.owner==='other').paid);
+    const accepted=await accept();
+    assert.equal(accepted.status,303,accepted.html.slice(-400));
+    assert.equal(target().document.contract.date,start);
+    assert.equal(target().document.total,10000);
+    assert.equal(target().paymentRevisions[0].document.contract.date,old);
+    assert.equal(activePaymentContract(owner()).next,2);
+    assert.equal(target().status,'signature');
+    const latest=read().files.find(f=>f.type==='contract'&&f.contractDate===start);
+    const plan=await request('/finance/?period=2026-01',null,cookie);
+    assert.ok(plan.html.includes('live-'+latest.id));
+    assert.ok(!(await request('/finance/?period=2026-01',null,staff)).html.includes('live-'+latest.id));
+    assert.equal((await request('/smz/original?open=1&id=live-'+latest.id,null,cookie)).status,200);
+    }
   } finally {
+    if(database)(await import('./store.mjs')).originalsDb().close();
     database?.close();
     rmSync(directory,{recursive:true,force:true});
   }
