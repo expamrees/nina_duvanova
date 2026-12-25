@@ -694,6 +694,69 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
+  if(action==='archive-review'||action==='archive-bind') {
+    need(admin&&!user.testRun,'История доступна только администратору');
+    const stored=db.prepare('SELECT * FROM contractor_history WHERE id=?').get(get('archive'));
+    need(stored&&String(stored.revision)===get('revision'),'История обновилась. Откройте её заново.');
+    const body=JSON.parse(stored.body);
+    const reason=get('reason',400);
+    need(reason,'Напишите основание решения');
+    let owner=stored.owner;
+    const change={by:user.id,at:stamp(),reason,action};
+    if(action==='archive-bind'){
+      const target=get('target');
+      need((!target&&owner&&member?.id===owner)||(target&&!owner),'Выберите свободный профиль');
+      need(!target||state.users.some(u=>u.id===target&&u.role==='staff'&&!u.guest&&!u.testRun),'Проверьте профиль');
+      need(!target||!db.prepare('SELECT id FROM contractor_history WHERE owner=?').get(target),'У профиля уже есть архив');
+      need(get('verified')==='on','Подтвердите сверку личности');
+      change.from=owner;
+      owner=target||null;
+      change.to=owner;
+    } else {
+      need(owner&&member?.id===owner,'Сначала свяжите архив с профилем');
+      const row=body.rows.find(r=>r.id===get('row'));
+      const status=get('decision');
+      need(row&&['review','confirmed','excluded'].includes(status),'Проверьте решение');
+      change.row=row.id;
+      change.before={status:row.status,values:row.values};
+      const values={...row.original,...row.values};
+      if(status==='confirmed'){
+        for(const field of ['date','contract','start','end','accepted','actualStart','actualEnd','refDate','ends']){
+          if(!data.has(field)||!(field in values||field==='ends'&&row.kind==='contract')) continue;
+          const value=get(field);
+          need(!value||clean(value),'Проверьте даты');
+          values[field]=value;
+        }
+        need(values.date,'Заполните дату документа');
+        if(row.kind==='contract') need(!values.ends||values.ends>=values.date,'Проверьте окончание договора');
+        if(row.kind==='act'){
+          for(const field of ['number','act','ref']){
+            values[field]=get(field,16);
+            need(/^\d{1,12}$/.test(values[field])&&Number(values[field])>0,'Проверьте номера заказа и акта');
+          }
+          need(values.contract&&values.accepted&&values.start&&values.end>=values.start&&
+            values.actualStart&&values.actualEnd>=values.actualStart&&values.accepted>=values.actualEnd,
+            'Сверьте даты договора, акта и оба периода');
+          need(values.ref===values.number&&values.refDate===values.date,'Ссылка в акте должна совпасть с заказом');
+          need(/^\d{1,10}([.,]\d{1,2})?$/.test(get('amount')),'Укажите сумму акта в рублях');
+          values.amount=Math.round(Number(get('amount').replace(',','.'))*100);
+          need(values.amount>0,'Сумма должна быть положительной');
+          need(!body.rows.some(other=>{
+            if(other===row||other.kind!=='act'||!['archive','confirmed'].includes(other.status))return false;
+            const o=other.values||other.original;
+            return (o.variant&&o.variant===values.variant)||(o.contract===values.contract&&Number(o.act)===Number(values.act));
+          }),'Другой акт с этим номером уже учтён. Сначала сверьте обе версии.');
+        }
+        row.values=values;
+      }
+      row.status=status;
+      change.to=status;
+    }
+    body.log.push(change);
+    db.prepare('UPDATE contractor_history SET owner=?,body=?,revision=revision+1 WHERE id=?').run(owner,JSON.stringify(body),stored.id);
+    return {location:owner?'?tab=people&person='+encodeURIComponent(owner)+'&archive=1':'?tab=contractors&archive=1'};
+  }
+
   if(['expert-create-act','expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-demo-document'].includes(action)) {
     need(admin,'Выплаты гостям-экспертам ведёт администратор');
     const period=get('period',7);

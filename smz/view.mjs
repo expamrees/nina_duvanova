@@ -1,6 +1,6 @@
 import {workWindow,windowIssue} from './payment-documents.mjs';
 
-import {digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
+import {db,digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
 import {analyticsPage} from './analytics-view.mjs';
 import {analyticsDataset,analyticsMetadata} from './analytics-data.mjs';
 import {businessScope} from './analytics.mjs';
@@ -608,6 +608,101 @@ function contractProfile(state,member,query,key='',admin=false) {
     '<div id="contract-requisites">'+(requisitesComplete?completedStep('Реквизиты самозанятого заполнены',requisites):
       block('Реквизиты самозанятого',requisites))+'</div>';
 }
+const historyDate=value=>value?contractDate(value):'—';
+function archiveSummary(state){
+  const rows=db.prepare('SELECT id,owner,body,revision FROM contractor_history ORDER BY owner').all();
+  if(!rows.length)return '';
+  const choices=[['','Выберите профиль'],...state.users.filter(u=>u.role==='staff'&&!u.guest&&!u.testRun&&!rows.some(r=>r.owner===u.id)).map(u=>[u.id,u.name])];
+  const pending=rows.filter(r=>!r.owner).length;
+  return details('История сотрудничества · '+rows.length+' архивов · без профиля '+pending,
+    '<p>Здесь только архивные записи. Новые начисления и аккаунты не создаются.</p>'+
+    table(['По архиву','Акты','На сверке','Профиль'],rows.map(r=>{
+      const a=JSON.parse(r.body);
+      const link=r.owner?getlink('Открыть историю','?tab=people&person='+encodeURIComponent(r.owner)+'&archive=1'):
+        details('Привязать вручную',form('?tab=contractors','archive-bind',select('Подрядчик','target',choices,'')+
+          input('Основание','reason','text','','required')+check('Я сверил ФИО и договор','verified',false,true),
+          'Связать с профилем',hidden('archive',r.id)+hidden('revision',String(r.revision))));
+      return [esc(a.name),String(a.rows.filter(x=>x.kind==='act').length),String(a.rows.filter(x=>x.status==='review').length),link];
+    }),'',true));
+}
+function contractorArchive(state,member,key,query){
+  const entry=db.prepare('SELECT * FROM contractor_history WHERE owner=?').get(member.id);
+  if(!entry)return '';
+  const archive=JSON.parse(entry.body);
+  const target='?tab=people&person='+encodeURIComponent(member.id)+'&archive=1';
+  const identity=key+hidden('archive',entry.id)+hidden('revision',String(entry.revision));
+  const source=row=>row.values||row.original;
+  const acts=archive.rows.filter(r=>r.kind==='act');
+  const current=state.cases.filter(c=>c.owner===member.id&&c.document&&!c.testRun);
+  const included=r=>['confirmed','archive'].includes(r.status);
+  const year=query.get('year')||'', cd=query.get('agreement')||'',filter=query.get('review')||'';
+  const dateOf=r=>source(r).actualStart||source(r).start||source(r).date||'';
+  const visible=archive.rows.filter(r=>(!year||dateOf(r).startsWith(year))&&(!cd||(r.kind==='contract'?source(r).date:source(r).contract)===cd)&&(!filter||r.status===filter))
+    .sort((a,b)=>dateOf(b).localeCompare(dateOf(a)));
+  const total=rows=>rubles(rows.filter(r=>r.kind==='act').reduce((n,r)=>n+source(r).amount,0));
+  const statuses={review:'На сверке',archive:'По архиву',confirmed:'Проверено',excluded:'Исключено'};
+  const dateNames={contract:'Договор от',date:'Дата документа',start:'План с',end:'План по',accepted:'Дата акта',actualStart:'Факт с',actualEnd:'Факт по',refDate:'Дата заказа в акте',ends:'Подтверждённое окончание'};
+  function item(r){
+    const o=source(r);
+    const date=historyDate(o.date);
+    const act=r.kind==='act';
+    const title=act?'Акт № '+o.act+' от '+historyDate(o.accepted)+' · '+rubles(o.amount):
+      r.kind==='contract'?o.form+' от '+date:o.title+' от '+date;
+    const c=member.contracts?.find(c=>c.date===(r.kind==='contract'?o.date:o.contract));
+    const sum=act&&o.lines?.length?o.lines.reduce((n,line)=>{
+      const value=String(line[3]||'').replace(/\s/g,'').replace(',','.');
+      return /^\d+([.]\d{1,2})?$/.test(value)?n+Math.round(Number(value)*100):NaN;
+    },0):NaN;
+    const memo=act?'<p>Заказ № '+esc(o.number)+' от '+date+' · договор от '+historyDate(o.contract)+
+      '<br>Ссылка в акте на заказ № '+esc(o.ref)+' от '+historyDate(o.refDate)+
+      '<br>Нет данных об оплате по архиву<br>По заказу '+historyDate(o.start)+' — '+historyDate(o.end)+' · по акту '+historyDate(o.actualStart)+' — '+historyDate(o.actualEnd)+'</p>'+
+      (Number.isFinite(sum)?'<p>Сумма строк '+rubles(sum)+(sum!==o.amount?' · разница с итогом '+rubles(o.amount-sum):'')+'</p>':'')+
+      (o.receipt?'<p>Чек по архиву · '+esc(o.receipt)+'</p>':'')+
+      (o.lines?.length?details('Строки исходного акта',table(['Позиция','Цена','Кол-во','Сумма'],o.lines.map(line=>line.map(v=>esc(v))),'',true)):''):
+      r.kind==='contract'?'<p>'+esc(o.term)+(o.automatic?' · предусмотрено автопродление':'')+
+      (o.ends?' · до '+historyDate(o.ends):'')+(c?' · в портале до '+historyDate(c.ends):' · в портале на эту дату нет записи')+'</p>':
+      '<p>К договору от '+historyDate(o.contract)+'</p>';
+    const editing=Object.entries(dateNames).filter(([field])=>field in o||field==='ends'&&r.kind==='contract')
+      .map(([field,label])=>input(label,field,'date',o[field]||'')).join('')+
+      (act?input('Номер заказа','number','text',o.number)+input('Номер акта','act','text',o.act)+
+      input('Заказ в акте','ref','text',o.ref)+input('Итог акта, ₽','amount','text',String(o.amount/100)):'');
+    const original=r.values?details('Исходные данные',Object.entries(r.original).filter(([k])=>k in dateNames||['number','act','ref','amount'].includes(k))
+      .map(([k,v])=>esc(dateNames[k]||({number:'Номер заказа',act:'Номер акта',ref:'Ссылка на заказ',amount:'Итог'})[k])+' — '+esc(k==='amount'?rubles(v):k in dateNames?historyDate(v):v)).join('<br>')):'';
+    return details(statuses[r.status]+' · '+title,memo+original+
+      (r.notes.length?'<p class="setup-alert">'+r.notes.map(x=>esc(x)).join('<br>')+'</p>':'')+
+      details('Проверить запись',form(target,'archive-review',editing+
+      select('Решение','decision',[['review','Оставить на сверке'],['confirmed','Подтвердить с указанными данными'],['excluded','Исключить из итогов']],'review')+
+      input('Основание решения','reason','text','','required maxlength="400"'),'Сохранить в истории',identity+hidden('row',r.id)))+
+      '<small>Архив · запись '+esc(r.source)+'</small>');
+  }
+  const years=[...new Set(acts.map(r=>dateOf(r).slice(0,4)))].sort();
+  const agreements=[...new Set(archive.rows.map(r=>r.kind==='contract'?source(r).date:source(r).contract).filter(Boolean))].sort();
+  const selected=visible.filter(r=>r.kind==='act');
+  const first=selected.map(r=>source(r).actualStart).filter(Boolean).sort()[0];
+  const last=selected.map(r=>source(r).actualEnd).filter(Boolean).sort().at(-1);
+  const breakdown=table(['Год','Акты','Учтено','На сверке'],years.map(y=>{
+    const rows=selected.filter(r=>dateOf(r).startsWith(y));
+    return rows.length?[esc(y),String(rows.length),total(rows.filter(included)),total(rows.filter(r=>r.status==='review'&&!source(r).variant))]:null;
+  }).filter(Boolean),'',true);
+  const filters='<form class="row" method="get" action="/finance/contractors/'+encodeURIComponent(member.id)+'/">'+hidden('archive','1')+
+    select('Год работ','year',[['','Все'],...years.map(y=>[y,y])],year)+
+    select('Договор','agreement',[['','Все'],...agreements.map(v=>[v,historyDate(v)])],cd)+
+    select('Проверка','review',[['','Все'],...Object.entries(statuses)],filter)+button('Показать',true)+'</form>';
+  const content='<p>'+esc(archive.name)+' · работы по выборке '+historyDate(first)+' — '+historyDate(last)+'</p><small>Партия '+esc(entry.batch)+' · импорт '+esc(archive.imported?.slice(0,10))+' · статус НПД и подписи требуют сверки</small>'+
+    '<p>Архив не меняет план выплат, сроки или нумерацию. Суммы актов не подтверждают оплату.</p>'+filters+
+    '<p><strong>По выборке · '+total(visible.filter(included))+'</strong> · на сверке '+total(visible.filter(r=>r.status==='review'&&!source(r).variant))+
+    ' (без альтернативных версий)</p>'+breakdown+
+    ['contract','event','act'].map((kind,i)=>{
+      const list=visible.filter(r=>r.kind===kind);
+      return list.length?'<h3>'+['Договоры','Соглашения','Акты и заказы'][i]+' · '+list.length+'</h3>'+list.map(item).join(''):'';
+    }).join('')+
+    (current.length?details('Выплаты в портале · отдельно от архива',table(['Месяц','Договор','№','Сумма','Статус'],current.map(c=>[
+      getlink(c.period,'?case='+c.id),historyDate(c.document.contract?.date),esc(c.document.number),rubles(c.document.total),c.paid?'Оплачено':'Оплата не подтверждена']),'',true)):'')+
+    details('Журнал решений',archive.log.map(l=>'<p>'+esc(l.at)+' · '+esc(state.users.find(u=>u.id===l.by)?.name||'Администратор')+' · '+esc(l.row?'Запись '+archive.rows.find(r=>r.id===l.row)?.source+' · '+statuses[l.to]:l.to?'Привязка':'Отвязка')+' · '+esc(l.reason)+'</p>').join('')||'Решений пока нет')+
+    details('Отвязать архив',form(target,'archive-bind',input('Основание','reason','text','','required')+check('Вернуть архив на сверку','verified',false,true),'Отвязать',identity));
+  return '<details class="card"'+(query.get('archive')?' open':'')+'><summary>История сотрудничества · '+acts.length+' актов · на сверке '+archive.rows.filter(r=>r.status==='review').length+'</summary>'+content+'</details>';
+}
+
 function memberPage(state,query,admin) {
   const id=query.get('person');
   const member=state.users.find(entry=>entry.id===id && entry.role!=='admin');
@@ -625,6 +720,7 @@ function memberPage(state,query,admin) {
   const groups=contractorGroups(member);
   let html='<p>'+getlink(fromTarget?'← Трафик':'← Самозанятые',fromTarget?'?tab=ads':'?tab=contractors')+'</p><h1>'+(fromTarget?'Подрядчики по трафику':'Самозанятые')+'</h1>'+
     block(member?'Профиль · '+member.name:fromTarget?'Добавить подрядчика':'Добавить самозанятого',form(q,'member',body,member?'Сохранить':'Добавить',key));
+  if(member?.role==='staff'&&admin.role==='admin'&&!admin.testRun&&!fromTarget) html+=contractorArchive(state,member,key,query);
   if(member?.role==='staff'&&!admin.testRun) {
     html+=block('Группы подрядчика',form(q,'contractor-groups',Object.entries(contractorCatalogs).map(([id,profile])=>
       '<label><input type="checkbox" name="contractorGroup" value="'+id+'"'+(groups.includes(id)?' checked':'')+'> '+esc(profile.label)+'</label>'
@@ -1385,7 +1481,7 @@ function adminHome(state,query,showPlan=false,viewer) {
   const contractors=block(showPlan?'Осталось оплатить подрядчикам':group?contractorCatalogs[group].label:'Подрядчики',
     contractorTable(showPlan?rows.filter(entry=>!entry.paid&&entry.amount>0):rows,
       showPlan?'Нет выплат к оплате.':'Подрядчиков пока нет.'));
-  if(!showPlan) return '<h1>Самозанятые</h1><div class="row">'+html.replace('<button',select('Статус договора','continuation',[['','Все статусы'],...Object.entries(continuationLabels)],statusFilter)+(group?hidden('group',group):'')+'<button')+
+  if(!showPlan) return '<h1>Самозанятые</h1>'+(viewer?.role==='admin'&&!viewer.testRun&&!group&&!statusFilter?archiveSummary(state):'')+'<div class="row">'+html.replace('<button',select('Статус договора','continuation',[['','Все статусы'],...Object.entries(continuationLabels)],statusFilter)+(group?hidden('group',group):'')+'<button')+
     '<a class="button" href="'+route+'?tab=people">Добавить самозанятого</a></div><p>'+
     [['','Все подрядчики'],...Object.entries(contractorCatalogs).map(([key,profile])=>[key,profile.label])]
       .map(([id,label])=>group===id?'<strong>'+esc(label)+'</strong>':getlink(label,'?tab=contractors&period='+period+(statusFilter?'&continuation='+statusFilter:'')+(id?'&group='+id:'')))
@@ -1800,7 +1896,7 @@ export function render(state,user,query,message,preview=false,trafficDraft,servi
             const related=state.cases.find(item=>item.id===file.item);
             return [types[file.type],getlink(file.name,'file/'+file.id),esc(state.users.find(entry=>entry.id===file.owner)?.name),related?getlink(formatPeriod(related),'?case='+related.id):'—'];
           }),'Документов пока нет.'));
-    } else html=staff?(tab==='calculations'||isCareContractor(user)?paymentPage(state,user,null,query):workPage(state,user,query)):admin?adminHome(state,query):home(state,user,query);
+    } else html=staff?(tab==='calculations'||isCareContractor(user)?paymentPage(state,user,null,query):workPage(state,user,query)):admin?adminHome(state,query,false,user):home(state,user,query);
   }
   if(user&&canAnalytics(user)&&user.password&&tab==='club-monitor') return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta http-equiv="refresh" content="60"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Клуб · Монитор</title><link rel="stylesheet" href="/smz/style.css"></head><body><main>'+html+'</main></body></html>';
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+esc(servicePage?.title||'Рабочая панель')+' · Женщина Дзен</title><link rel="stylesheet" href="/smz/style.css"></head><body><header><div class="top"><a class="brand" href="'+(user?.testRun?'/smz/test/':'/')+'">Женщина Дзен</a>'+

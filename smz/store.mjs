@@ -18,6 +18,10 @@ function openDatabase(path) {
   PRAGMA busy_timeout=5000;
   CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+  CREATE TABLE IF NOT EXISTS contractor_history (
+    id TEXT PRIMARY KEY, batch TEXT NOT NULL, source TEXT NOT NULL, owner TEXT UNIQUE,
+    body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+  );
   `);
   connection.prepare('INSERT OR IGNORE INTO state VALUES (1,?)').run(initialState);
   return connection;

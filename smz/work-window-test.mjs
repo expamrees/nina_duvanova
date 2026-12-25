@@ -109,6 +109,29 @@ test('contractor and administrator access through payment routes',async()=>{
       return result.headers['Set-Cookie'].split(';')[0];
     }
     const staff=await signIn('worker'),other=await signIn('other'),accounting=await signIn('accounting');
+    {
+      const archiveDb=(await import('./store.mjs')).db;
+      const snapshot=()=>JSON.stringify([read().cases,read().users.map(u=>u.contracts)]);
+      const before=snapshot();
+      archiveDb.prepare('INSERT INTO contractor_history VALUES(?,?,?,?,?,0)').run('hist','unit','test',null,JSON.stringify({
+        name:'ArchiveExample',log:[],rows:[{id:'one',source:10,kind:'contract',original:{date:'2023-01-01',form:'Test'},notes:['<script>unsafe</script>'],status:'review'}]}));
+      const binding={action:'archive-bind',target:'worker',archive:'hist',revision:'0',reason:'test',verified:'on'};
+      const path='/finance/contractors/';
+      assert.ok((await request(path,null,cookie)).html.includes('ArchiveExample'));
+      for(const token of [staff,accounting,other]){
+        assert.ok(!(await request(path,null,token)).html.includes('ArchiveExample'));
+        assert.notEqual((await request(path,binding,token)).status,303);
+      }
+      const result=await request(path,binding,cookie);
+      assert.equal(result.status,303,result.html.slice(-450));
+      const page=await request(path+'worker/?archive=1',null,cookie);
+      assert.ok(page.html.includes('ArchiveExample')&&page.html.includes('&lt;script&gt;unsafe'),page.html.slice(-400));
+      const review={user:'worker',archive:'hist',action:'archive-review',revision:'1',row:'one',decision:'confirmed',reason:'test',ends:'2024-01-01'};
+      assert.equal((await request(path,review,cookie)).status,303);
+      assert.equal((await request(path,review,cookie)).status,400);
+      assert.equal(JSON.parse(archiveDb.prepare('SELECT body FROM contractor_history').get().body).rows[0].status,'confirmed');
+      assert.equal(snapshot(),before);
+    }
     const link='https://example.test/private-work';
     const start=await request('/smz/',{action:'start-payment-breakdown',period:'2025-01',total:'5000',workLinks:link},staff);
     assert.equal(start.status,303,start.html.slice(-450));
