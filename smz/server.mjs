@@ -1,14 +1,16 @@
-import {parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
+import {archiveIndex,archiveEntries,archiveEvent,docKinds,docStatus,originalHash,originalsDb,selectOriginals,storeOriginal} from './store.mjs';
+import {unsignedFirstSet,replacementTimeline,parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {createServer} from 'node:http';
+import {execFileSync} from 'node:child_process';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
-import {crc32} from 'node:zlib';
+import {crc32,inflateRawSync} from 'node:zlib';
 import {db,read,change,stamp,code,digest,hash,verify,month,stages,makeCase,advance,event,alert,reminders,awaitingSignature,withTestDatabase,resetTestState} from './store.mjs';
 import {workFingerprint,payBreakdown,paymentTransitionCandidate,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments} from './store.mjs';
 import {adCommission,validReportWeek,trafficCommissionPlan} from './store.mjs';
-import {paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
+import {payoutRows,batchKey,paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
 import {render,renderExpertPayout,renderExpertDocuments,renderTestRun} from './view.mjs';
 import {sync,queueEnabled} from './yougile.mjs';
 import {gcDownload,requestGcExport,gcConfigured} from './getcourse.mjs';
@@ -26,7 +28,8 @@ import {applyConfirmedRosterGroups,completeVerifiedPatronymic,confirmedPosition,
 import {CARE_MAX_POSITIONS,CARE_MIN_POSITIONS,CARE_TOLERANCE,carePositionById,careRatesFor,sampleCareRows} from './care-services.mjs';
 import {MAX_PAYMENT_POSITIONS,paymentPositions} from './payment-documents.mjs';
 import {defaultPayoutMonth} from './payment-documents.mjs';
-import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
+import {amountsMatch,contractForms} from './payment-documents.mjs';
+import {expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 
 const prefix = '/smz';
 function requestsSettings() {
@@ -58,12 +61,12 @@ class Rejection extends Error {}
 function signedDocumentsZip(files,lookup) {
   const body=[], directory=[];
   let offset=0, directorySize=0;
-  for(const [index,{file,folder}] of files.entries()) {
+  for(const [index,{file,folder,internal}] of files.entries()) {
     const stored=lookup.get(file.id);
     if(!stored) throw new Error('Signed document missing from storage');
     const bytes=Buffer.from(stored.bytes);
     const safeName=value=>String(value).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g,'_').replace(/[ .]+$/,'');
-    const name=Buffer.from(safeName(folder)+'/'+(index+1)+' — '+(safeName(file.name||'')||'Документ'));
+    const name=Buffer.from(internal||safeName(folder)+'/'+(index+1)+' — '+(safeName(file.name||'')||'Документ'));
     const header=Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50);
     header.writeUInt16LE(20,4);
@@ -131,7 +134,7 @@ function prepareExpertImport(state,rows) {
 function validateExpertData(data) {
   need(!data.contractDate||clean(data.contractDate),'Проверьте дату договора');
   need(!data.ends||(clean(data.ends)&&(!data.contractDate||data.ends>=data.contractDate)),'Проверьте дату окончания договора');
-  need(!data.type||Object.hasOwn(contractTypes,data.type),'Проверьте тип договора');
+  need(!data.type||Object.hasOwn(expertTypes,data.type),'Проверьте тип договора');
   need(!data.nextDocumentNumber||/^[1-9]\d{0,7}$/.test(data.nextDocumentNumber),'Укажите корректный следующий номер акта');
   for(const [field,label,pattern] of [['account','счёт',/^\d{20}$/],['bik','БИК',/^\d{9}$/],
     ['correspondent','корреспондентский счёт',/^\d{20}$/],['inn','ИНН эксперта',/^\d{10}(?:\d{2})?$/],['bankInn','ИНН банка',/^\d{10}$/]]) {
@@ -682,17 +685,213 @@ function handleAuth(req,data) {
 const matchesPassword = (user,password) => user.password
   ? verify(password,user.password)
   : user.role!=='admin' && email(password)===user.email;
+function applyNewSet(state,owner,user,oldDate,contract,proposal,fix){
+  const {date,type,ends,customer}=contract;
+  const t=fix.item;
+  const document={...t.document,contract:{...t.document.contract,date,type,customer,generatedType:type}};
+  document.fileName=paymentDocumentName(document);
+  const nextId=proposal.preparedId;
+  need(db.prepare('SELECT length(bytes) AS size FROM files WHERE id=?').get(nextId)?.size,'Подготовленный комплект недоступен. Отзовите проект');
+  (t.paymentRevisions??=[]).push({at:stamp(),document:t.document,files:[fix.file],amount:t.document.total,
+    transition:structuredClone(t.paymentTransition)});
+  state.files=state.files.filter(f=>f!==fix.file);
+  state.files.push({...fix.file,id:nextId,name:document.fileName,at:stamp()});
+  t.document=document;
+  t.workContractDate=date;
+  if(t.paymentTransition){
+    t.paymentTransition.contractDate=date;
+    t.paymentTransition.confirmedContract={date,ends};
+  }
+  t.version=(t.version||0)+1;
+
+  for(const field of ['careSource','workSource','copySource']){
+    if(t[field]?.contractDate===oldDate)t[field].contractDate=date;
+  }
+  if(t.paymentTransition?.actNumber?.contractDate===oldDate)t.paymentTransition.actNumber.contractDate=date;
+  contract.next=2;
+  event(t,user,'После исправления даты договора комплект №1 переоформлен без изменения суммы');
+}
+
+function checkTerm(date,ends){
+  need(clean(date)&&clean(ends)&&ends>=date&&ends<=renewalEnd(date),
+    'Срок договора не может превышать один год. Проверьте дату окончания'+(clean(date)?' — не позднее '+contractDate(renewalEnd(date)):''));
+}
+function clausesForTerm(type,date,ends){
+  if(ends===renewalEnd(date))return contractForms[type];
+  let changed=0;
+  const clauses=contractForms[type].map(([level,line])=>[level,line.replace(/действует в течение 1\s+\(одного\) года\.$/,()=>{
+    changed++;
+    return 'действует по '+contractDate(ends)+' включительно.';
+  })]);
+  need(changed===1,'Проверьте пункт о сроке договора');
+  return clauses;
+}
+
+const monthRows=(state,period)=>payoutRows(state,period,trafficCommissionPlan(state,period));
+function recordPlan(state,user,period,r,action){
+  const at=stamp();
+  const marks=((state.planMarks??={})[period]??={});
+  marks[r.key]={at,by:user.id,basis:action==='prepare'?r.fingerprint:null,warning:action==='reset'};
+  (state.audit??=[]).push({at,by:user.id,action:'plan-'+action,period,target:r.key,amount:r.amount});
+  if(r.item&&queueEnabled&&!user.testRun)r.item.sync={...r.item.sync,pending:true,next:0,generation:(r.item.sync?.generation||0)+1};
+}
+function undoPlan(state,user,period,r,reason){
+  if(r.item&&r.item.status==='prepared'&&!r.item.paid){
+    if(r.item.paymentRef)(r.item.paymentRefHistory??=[]).push({at:stamp(),by:user.id,reference:r.item.paymentRef});
+    delete r.item.paymentRef;
+    advance(r.item,'payment',user,reason==='reset'?'Данные изменились. Проверьте платёжку заново':'Подготовка платёжки отменена');
+  }
+  if(r.entry&&!r.entry.submission.paid){
+    const s=r.entry.submission;
+    if(s.prepared)(s.preparedHistory??=[]).push(s.prepared);
+    delete s.prepared;
+  }
+  recordPlan(state,user,period,r,reason);
+}
+function planAction(state,user,data,upload){
+  const period=data.get('period'),op=data.get('op');
+  need(user.role==='admin'&&canFinance(user)&&!user.testRun&&!state.testRun,'Действие доступно администратору');
+  need(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)&&period<=month(),'Проверьте месяц выплаты');
+  const rows=monthRows(state,period);
+  const bulk=op==='bulk',pay=op==='pay'||bulk;
+  const targets=bulk?rows.filter(r=>r.stage==='prepared'):rows.filter(r=>r.key===data.get('target'));
+  need(targets.length&&(bulk?batchKey(targets):targets[0].version)===data.get('version'),
+    'Список или сумма изменились. Обновите план и проверьте выплаты заново');
+  const date=data.get('date');
+  if(pay)need(data.get('confirmed')==='on'&&clean(date)&&date<=moscowToday(),'Подтвердите перевод и укажите фактическую дату не позднее сегодняшней');
+  for(const r of targets){
+    need(op==='prepare'?r.stage==='ready':(op==='undo'||pay)&&r.stage==='prepared','Проверьте текущий этап');
+    if(op==='undo'){undoPlan(state,user,period,r,'undo');continue}
+    const invoke=(action,fields,file)=>handleCore(state,user,new URLSearchParams({action,period,...fields}),action,file);
+    if(r.kind==='case'){
+      need(!r.item.paid&&r.item.reports.at(-1)?.amount===r.amount,'Сверьте сумму заявки');
+      invoke(pay?'paid':'prepared',{case:r.id,caseVersion:String(r.item.version),date:date||'',reference:r.item.paymentRef||''});
+    }else if(r.kind==='ad'){
+      if(pay){
+        invoke('ad-paid',{owner:r.owner,version:r.row.version});
+        const payment=r.row.report?.paid||state.adCommissionPayments.at(-1);
+        payment.date=date;
+      }
+    }else{
+      const k=bulk?r.key:'';
+      if(pay)invoke('expert-paid',{expert:r.id,paymentDate:date,paymentNumber:data.get('number'+k)||'',bothSigned:data.get('signed'+k)||''},
+        bulk?upload?.get(r.key):upload);
+      else invoke('expert-prepare',{expert:r.id,purpose:data.get('purpose')||''});
+    }
+    recordPlan(state,user,period,r,pay?'paid':'prepare');
+  }
+  return {location:'?tab=plan&period='+period};
+}
+
+// Older forms share the same transitions. Invalidate the affected instruction
+// on edits, while retaining historical payments and receipt status.
 function handle(state,user,data,action,upload,verifiedCare=false) {
+  if(action==='plan-stage')return planAction(state,user,data,upload);
+  const tracked=new Set(Object.entries(state.planMarks||{}).filter(([,marks])=>Object.values(marks).some(m=>m.basis)).map(([p])=>p));
+  const result=handleCore(state,user,data,action,upload,verifiedCare);
+  if(action==='prepared'||action==='expert-prepare'){
+    const period=action==='prepared'?findCase(state,text(data,'case'))?.period:
+      state.expertPayouts?.find(e=>e.id===text(data,'expert'))?.submission?.period;
+    if(period){
+      const key=action==='prepared'?'case-'+text(data,'case'):'expert-'+text(data,'expert');
+      const row=monthRows(state,period).find(r=>r.key===key);
+      if(row)recordPlan(state,user,period,row,'prepare');
+    }
+  }
+  for(const period of tracked){
+    const marks=state.planMarks[period];
+    for(const r of monthRows(state,period)){
+      const mark=marks[r.key];
+      if(!mark?.basis)continue;
+      if(r.stage==='paid')delete marks[r.key];
+      else if(mark.basis!==r.fingerprint||r.stage!=='prepared')undoPlan(state,user,period,r,'reset');
+    }
+    const due=new Set(trafficCommissionPlan(state,period).filter(row=>row.remaining).map(row=>'ad-'+row.owner));
+    for(const key of Object.keys(marks)){
+      if(marks[key].basis&&key.startsWith('ad-')&&!due.has(key))delete marks[key];
+    }
+  }
+  return result;
+}
+function handleCore(state,user,data,action,upload,verifiedCare=false) {
   const get = (key,max) => text(data,key,max);
   const admin = user.role==='admin';
   const member = state.users.find(entry=>entry.id===get('user'));
   let item = findCase(state,get('case'));
+  if(item&&['file','retry','refresh-document'].includes(action)){
+    const person=state.users.find(u=>u.id===item.owner);
+    need(!person||continuation(person).proposal?.correctItem!==item.id,'Сначала подпишите исправленный договор или попросите администратора отозвать проект');
+  }
   if(['gc-access','gc-export','ad-report','ad-weekly-report'].includes(action)) need(canTraffic(user),'Доступ к трафику закрыт');
   if(!canFinance(user)&&
     !['analytics-sync','analytics-cost','club-history-sync','club-sync','club-approve','change-password','panel-access','panel-member','gc-access','gc-export','ad-report','ad-weekly-report'].includes(action)) {
     need(false,'Доступ к финансовым операциям закрыт');
   }
   const accountant=isAccountant(user);
+  if(action==='archive-review'||action==='archive-bind') {
+    need(admin&&!user.testRun,'История доступна только администратору');
+    const stored=db.prepare('SELECT * FROM contractor_history WHERE id=?').get(get('archive'));
+    need(stored&&String(stored.revision)===get('revision'),'История обновилась. Откройте её заново.');
+    const body=JSON.parse(stored.body);
+    const reason=get('reason',400);
+    need(reason,'Напишите основание решения');
+    let owner=stored.owner;
+    const change={by:user.id,at:stamp(),reason,action};
+    if(action==='archive-bind'){
+      const target=get('target');
+      need((!target&&owner&&member?.id===owner)||(target&&!owner),'Выберите свободный профиль');
+      need(!target||state.users.some(u=>u.id===target&&u.role==='staff'&&!u.guest&&!u.testRun),'Проверьте профиль');
+      need(!target||!db.prepare('SELECT id FROM contractor_history WHERE owner=?').get(target),'У профиля уже есть архив');
+      need(get('verified')==='on','Подтвердите сверку личности');
+      change.from=owner;
+      owner=target||null;
+      change.to=owner;
+    } else {
+      need(owner&&member?.id===owner,'Сначала свяжите архив с профилем');
+      const row=body.rows.find(r=>r.id===get('row'));
+      const status=get('decision');
+      need(row&&['review','confirmed','excluded'].includes(status),'Проверьте решение');
+      change.row=row.id;
+      change.before={status:row.status,values:row.values};
+      const values={...row.original,...row.values};
+      if(status==='confirmed'){
+        for(const field of ['date','contract','start','end','accepted','actualStart','actualEnd','refDate','ends','effective']){
+          if(!data.has(field)||!(field in values||field==='effective'&&values.title==='Расторжение'||field==='ends'&&row.kind==='contract')) continue;
+          const value=get(field);
+          need(!value||clean(value),'Проверьте даты');
+          values[field]=value;
+        }
+        need(values.date,'Заполните дату документа');
+        if(values.title==='Расторжение')need(values.effective&&values.effective>=values.contract,'Укажите дату прекращения договора');
+        if(row.kind==='contract') need(!values.ends||values.ends>=values.date,'Проверьте окончание договора');
+        if(row.kind==='act'){
+          for(const field of ['number','act','ref']){
+            values[field]=get(field,16);
+            need(/^\d{1,12}$/.test(values[field])&&Number(values[field])>0,'Проверьте номера заказа и акта');
+          }
+          need(values.contract&&values.accepted&&values.start&&values.end>=values.start&&
+            values.actualStart&&values.actualEnd>=values.actualStart&&values.accepted>=values.actualEnd,
+            'Сверьте даты договора, акта и оба периода');
+          need(values.ref===values.number&&values.refDate===values.date,'Ссылка в акте должна совпасть с заказом');
+          need(/^\d{1,10}([.,]\d{1,2})?$/.test(get('amount')),'Укажите сумму акта в рублях');
+          values.amount=Math.round(Number(get('amount').replace(',','.'))*100);
+          need(values.amount>0,'Сумма должна быть положительной');
+          need(!body.rows.some(other=>{
+            if(other===row||other.kind!=='act'||!['archive','confirmed'].includes(other.status))return false;
+            const o=other.values||other.original;
+            return (o.variant&&o.variant===values.variant)||(o.contract===values.contract&&Number(o.act)===Number(values.act));
+          }),'Другой акт с этим номером уже учтён. Сначала сверьте обе версии.');
+        }
+        row.values=values;
+      }
+      row.status=status;
+      change.to=status;
+    }
+    body.log.push(change);
+    db.prepare('UPDATE contractor_history SET owner=?,body=?,revision=revision+1 WHERE id=?').run(owner,JSON.stringify(body),stored.id);
+    return {location:owner?'?tab=people&person='+encodeURIComponent(owner)+'&archive=1':'?tab=contractors&archive=1'};
+  }
+
   if(['expert-create-act','expert-import-preview','expert-import','expert-profile','expert-approve','expert-return','expert-prepare','expert-paid','expert-history-paid','expert-remove-demo','expert-demo-document'].includes(action)) {
     need(admin,'Выплаты гостям-экспертам ведёт администратор');
     const period=get('period',7);
@@ -821,6 +1020,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
         requisites:{...requisites,bankInn:contract.bankInn||''},contract:{number:contract.number,date:contract.contractDate,ends:contract.ends,type:contract.type}};
     } else {
       need(submission.prepared&&!submission.paid,'Подготовьте платёжку перед отметкой оплаты');
+      need(submission.prepared.amount==null||submission.prepared.amount===submission.amount,'Сумма изменилась. Отмените подготовку и сверьте платёжку');
       const reference=get('paymentNumber',80), date=get('paymentDate',10);
       need(reference&&clean(date)&&date<=moscowToday(),'Укажите номер и фактическую дату платёжного поручения');
       const same=(state.expertPayouts||[]).some(entry=>entry.submission?.paid?.number===reference&&entry.submission.paid.date===date);
@@ -888,7 +1088,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       const newEnd=get('newEnd')||renewalEnd(renewalDate>today?renewalDate:today);
       need(clean(newEnd)&&newEnd>renewalDate&&newEnd>today,'Укажите новую дату окончания позже текущего срока и сегодняшней даты');
       if(renewal?.renewalDate===renewalDate&&renewal.newEnd===newEnd&&renewal.fullName===fullName&&renewal.signatureName===signatureName&&renewal.templateVersion===renewalTemplateVersion) return {location};
-      const bytes=renderPaymentPdf({kind:'renewal',contractDate:contract.date,contractType:contract.type,fullName,newEnd,renewalDate,contractorName:parts});
+      const bytes=renderPaymentPdf({kind:'renewal',contractDate:contract.date,contractType:contract.type,customer:contract.customer||paymentCustomer,fullName,newEnd,renewalDate,contractorName:parts});
       const draftId=storePdf(bytes,'contract-renewal-draft','Проект соглашения о пролонгации — '+fullName+'.pdf');
       if(renewal?.draftId) {
         state.files=state.files.filter(file=>file.id!==renewal.draftId);
@@ -943,16 +1143,17 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const owner=signing?user:member;
     need(owner?.role==='staff','Откройте карточку подрядчика');
     const {contract:previous,mode,renewal,proposal}=continuation(owner);
-    need(previous?.ends&&get('previousDate')===previous.date&&get('previousEnd')===previous.ends,
+    const first=!previous&&get('previousDate')===''&&get('previousEnd')===''&&action!=='contract-choice';
+    need(first||previous?.ends&&get('previousDate')===previous.date&&get('previousEnd')===previous.ends,
       'Срок договора изменился. Обновите карточку');
     need(!renewal?.submission,'Сначала проверьте отправленное соглашение или верните его подрядчику');
     const location='?tab=people&person='+owner.id;
     const record=fields=>(owner.continuationHistory??=[]).push({action,by:user.id,at:stamp(),
-      previousDate:previous.date,previousEnd:previous.ends,...fields});
+      previousDate:previous?.date,previousEnd:previous?.ends,...fields});
     if(action==='contract-cancel-offer') {
       need(proposal&&get('offer')===proposal.file,'Обновите карточку договора');
       record({proposal});
-      delete previous.continuation.proposal;
+      if(first) delete owner.firstOffer; else delete previous.continuation.proposal;
       return {location};
     }
     if(action==='contract-choice') {
@@ -965,12 +1166,70 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     }
     need(mode==='replacement','Администратор выбрал пролонгацию');
     need(signing?proposal&&proposal.file===get('offer'):!proposal,'Проект изменился. Обновите страницу');
-    const {date,ends,type}=proposal||{date:get('contractDate'),ends:get('ends'),type:get('contractType')};
+    const {date,type}=proposal||{date:get('contractDate'),type:get('contractType')};
+    const generate=action==='contract-offer'&&get('generate')==='1';
+    const ends=proposal?.ends||get('ends')||(generate&&clean(date)?renewalEnd(date):'');
     need(clean(date),'Укажите корректную дату начала действия договора');
-    need(!owner.contracts.some(c=>c.date===date),'Договор с этой датой уже зарегистрирован');
+    checkTerm(date,ends);
+    if(signing&&proposal.applied){
+      need(previous.date===date&&previous.ends===ends&&previous.type===type&&
+        state.cases.some(t=>t.id===proposal.correctItem&&t.owner===owner.id&&t.status==='signature'&&!t.paid&&
+          t.document?.contract?.date===date&&digest(JSON.stringify(t.document))===proposal.snapshot),
+        'Комплект изменился. Обратитесь к администратору');
+      need(get('signedContract')==='on'&&upload?.bytes?.length&&/\.(pdf|docx|jpg|jpeg|png)$/i.test(upload.name),'Прикрепите подписанный договор и подтвердите подписание');
+      if(/\.pdf$/i.test(upload.name))need(upload.bytes.subarray(0,5).toString()==='%PDF-','Файл договора не является PDF');
+      const key=id();
+      db.prepare('INSERT INTO files VALUES (?,?)').run(key,upload.bytes);
+      state.files.push({id:key,name:upload.name,type:'contract',owner:owner.id,contractDate:date,at:stamp()});
+      record({date,ends,type,file:key,offer:proposal.file});
+      delete previous.continuation;
+      previous.receivedAt=stamp();
+      return {location:'?case='+proposal.correctItem};
+    }
+    need(!(owner.contracts||[]).some(c=>c.date===date),'Договор с этой датой уже зарегистрирован');
+    const correctFile=signing?proposal.correctFile:get('correctFile');
+    let fix;
+    if(correctFile){
+      need(previous&&(signing||generate&&(get('correctDate')==='on'||get('preview')==='1')),'Подтвердите исправление даты');
+      fix=unsignedFirstSet(state,owner,archiveEntries);
+      need(fix&&fix.file.id===correctFile,'Комплект или договор изменился. Обновите карточку и проверьте подписи');
+      const d=fix.item.document;
+      need(!signing||proposal.correctItem===fix.item.id&&proposal.snapshot===digest(JSON.stringify(d)),'Комплект изменился. Отзовите проект и повторите проверку');
+      need(type===d.contract.type&&date>previous.date&&date<=d.orderDate&&date<=d.start&&ends>=d.end&&ends>=d.actDate,
+        'Сохраните тип договора и выберите дату после ошибочной записи, не позднее заказа и начала работ');
+      need(!owner.contracts.some(c=>c!==previous&&c.date<previous.date&&c.ends>=date),'Проверьте пересечение с предыдущим договором');
+    }
+    const timeline=fix?replacementTimeline({...state,cases:state.cases.filter(c=>c!==fix.item)},
+      {...owner,contracts:owner.contracts.filter(c=>c!==previous)},db):replacementTimeline(state,owner,db);
+    const conflicts=[];
+    if(date<=timeline.contractEnd) conflicts.push('Предыдущий договор действует по '+contractDate(timeline.contractEnd)+'.');
+    if(date<=timeline.workEnd) conflicts.push('Предыдущие работы заканчиваются '+contractDate(timeline.workEnd)+'.');
+    if(conflicts.length)need(false,signing?'Даты изменились. Обратитесь к администратору для проверки договора.':
+      conflicts.join(' ')+(timeline.earliest?' Укажите дату с '+contractDate(timeline.earliest)+'.':''));
     need(clean(ends)&&ends>=date,'Проверьте дату окончания нового договора');
     need(Object.hasOwn(contractTypes,type),'Выберите тип договора');
     const offer=action==='contract-offer';
+    let customer=proposal?.customer;
+    if(generate) {
+      need(clean(ends),'Проверьте год договора');
+      const r=owner.requisites||{};
+      need(Object.keys(requisitesFields).every(k=>r[k]?.trim()),'Сначала заполните ФИО и банковские реквизиты в карточке подрядчика');
+      const status=get('civilStatus');
+      need(type==='ip'||['Гражданка','Гражданин'].includes(status),'Укажите обращение к исполнителю');
+      const personal=get('personalDetails',1600), org=get('customerDetails',1600);
+      customer=get('customerName',160);
+      need(/^ИП\s+\S+\s+\S+/u.test(customer)&&org&&personal,'Укажите ФИО заказчика с ИП и реквизиты обеих сторон');
+      need(personal.includes('@')&&org.includes('@'),'Укажите электронную почту обеих сторон в реквизитах');
+      need(type==='ip'||!/^(?:ИП|Индивидуальный предприниматель)\s+/iu.test(r.fullName.trim()),'Проверьте статус ИП в реквизитах и выбранный тип договора');
+      const fullName=r.fullName.trim().replace(/^(?:ИП|Индивидуальный предприниматель)\s+/iu,'');
+      need(fullName.split(/\s+/).length>=2,'Проверьте фамилию и имя исполнителя');
+      const details=[personal,'ИНН '+r.inn,'Рас. счет '+r.account,'Банк: '+r.bank,'БИК банка: '+r.bik,'Кор. счет '+r.correspondent].join('\n');
+      upload={name:'Договор от '+contractDate(date)+'.pdf',bytes:renderPaymentPdf({
+        kind:'contract',contractType:type,contractDate:date,fullName,customer,org,details,status,clauses:clausesForTerm(type,date,ends)
+      })};
+      if(get('preview')==='1') return {contractPreview:upload.bytes};
+      if(!fix)state.contractCustomer={name:customer,details:org};
+    }
     need(upload?.bytes?.length&&/\.(pdf|docx|jpg|jpeg|png)$/i.test(upload.name),'Прикрепите договор в PDF, DOCX, JPG или PNG');
     if(/\.pdf$/i.test(upload.name)) need(upload.bytes.subarray(0,5).toString()==='%PDF-','Файл договора не является PDF');
     need(offer||get('signedContract')==='on','Подтвердите подписание договора');
@@ -980,12 +1239,27 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       ...(admin&&!offer?{signatureVerified:{by:user.id,at:stamp()}}:{})});
     record({date,ends,type,file:key,offer:proposal?.file});
     if(offer) {
-      previous.continuation={ends:previous.ends,mode,proposal:{date,ends,type,file:key}};
+      const project={date,ends,type,file:key,...(customer?{customer,generatedType:type}:{})};
+      if(fix){
+        const d=fix.item.document;
+        const prepared={...d,contract:{...d.contract,date,type,customer,generatedType:type}};
+        prepared.fileName=paymentDocumentName(prepared);
+        const preparedId=id();
+        db.prepare('INSERT INTO files VALUES (?,?)').run(preparedId,renderPaymentPdf(prepared));
+        Object.assign(project,{correctItem:fix.item.id,correctFile,snapshot:digest(JSON.stringify(d)),preparedId});
+      }
+      if(first) owner.firstOffer=project;
+      else previous.continuation={ends:previous.ends,mode,proposal:project};
       return {location};
     }
-    delete previous.continuation;
-    const contract={date,ends,type,next:1,replaces:previous.date,receivedAt:stamp()};
-    owner.contracts.push(contract);
+    if(first) delete owner.firstOffer; else delete previous.continuation;
+    const contract={date,ends,type,next:1,...(customer?{customer,generatedType:type}:{}),...(first?{}:{replaces:previous.date}),receivedAt:stamp()};
+    (owner.contracts??=[]).push(contract);
+    if(fix){
+      previous.archivedAt=stamp();
+      applyNewSet(state,owner,user,previous.date,contract,proposal,fix);
+    }
+    if(first) return {location:admin?location:'?tab=contract-profile'};
     for(const entry of owner.contractRenewals||[]) {
       if(entry.contractDate===previous.date&&!entry.submission&&!entry.approvedAt&&!entry.supersededAt) entry.supersededAt=stamp();
     }
@@ -1008,7 +1282,8 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const contract=paymentContracts(member).find(entry=>entry.date===get('contractDate'));
     const type=get('contractType');
     need(contract&&Object.hasOwn(contractTypes,type),'Выберите договор и его тип');
-    if((contract.type||'services')!==type) {
+    need(!contract.archivedAt&&!contract.continuation?.proposal,'Архивный договор или проект на подписи нельзя менять');
+    if(contract.type!==type) {
       contract.type=type;
       for(const agreement of member.contractRenewals||[]) {
         if(agreement.contractDate===contract.date&&!agreement.submission&&!agreement.approvedAt) agreement.supersededAt=stamp();
@@ -1046,6 +1321,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(saved||!latest||(admin&&date<latest.date),
         'Добавьте подписанный договор через «Добавить новый договор»');
       const changed=Boolean(saved&&(saved.date!==date||saved.ends!==ends));
+      if(ends&&(!saved||changed))checkTerm(date,ends);
       need(admin||!saved?.archivedAt,'Архивный договор доступен только для просмотра');
       need(!changed||!saved.continuation?.proposal,'Сначала отзовите отправленный проект договора');
       need(!changed||!contracts.some(c=>c.replaces===editDate&&(date!==editDate||!ends)),
@@ -1077,7 +1353,12 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(!admin||!next||/^[1-9]\d{0,7}$/.test(next),'Укажите положительный номер комплекта');
       const used=highestContractDocumentNumber(state,owner.id,editDate);
       need(!admin||!next||Number(next)>used,'Этот номер уже использовался');
-      if(!contract) contracts.push(contract={date,next:1});
+      need(!owner.firstOffer,'Сначала подпишите или отзовите проект первого договора');
+      if(!contract) {
+        const type=admin&&get('contractType');
+        need(!type||Object.hasOwn(contractTypes,type),'Выберите тип договора');
+        contracts.push(contract={date,next:1,...(type?{type}:{})});
+      }
       contract.ends=ends;
       if(admin&&next) contract.next=Number(next);
       if(changed&&agreements.length) {
@@ -1097,7 +1378,13 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(admin||!contract.archivedAt,'Архивный договор доступен только для просмотра');
       const key=id();
       db.prepare('INSERT INTO files VALUES (?,?)').run(key,upload.bytes);
-      state.files.push({id:key,name:upload.name,type:'contract',owner:owner.id,contractDate:date,at:stamp()});
+      const finalCopy=get('bothSigned')==='on';
+      if(finalCopy) {
+        need(admin&&!contract.archivedAt,'Итоговый экземпляр добавляет администратор к действующему договору');
+        need(/\.pdf$/i.test(upload.name)&&upload.bytes.subarray(0,5).toString()==='%PDF-','Загрузите подписанный обеими сторонами PDF');
+      }
+      state.files.push({id:key,name:upload.name,type:'contract',owner:owner.id,contractDate:date,at:stamp(),
+        ...(finalCopy?{signatureVerified:{by:user.id,at:stamp()},uploadedBy:user.id}:{})});
     }
     return {location:paymentSetup?paymentLocation:location+'&contract='+date};
   }
@@ -1546,7 +1833,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const rows=confirmedTransitionRows(report);
     const owner=state.users.find(entry=>entry.id===item.owner);
     const contract=paymentContractForCase(owner,item);
-    need(contract?.type!=='author'||rows.every(row=>row.kind==='work'),'В авторский заказ можно включить только произведения');
+    need(fitsContract(contract,rows),positionWarning(contract));
     const total=rows.reduce((sum,row)=>sum+row.amount,0), difference=(transition.amount-total)/100;
     need(difference===0,'По позициям '+total/100+' ₽, к выплате '+transition.amount/100+' ₽. '+
       (difference>0?'Не хватает '+difference+' ₽.':'На '+Math.abs(difference)+' ₽ больше.')+
@@ -1623,8 +1910,9 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(clean(date)&&clean(ends)&&date<=ends,'Проверьте даты начала и окончания договора');
       const contracts=user.contracts??=[];
       const existing=contracts.find(contract=>contract.date===date);
+      if(!existing?.ends)checkTerm(date,ends);
       need(!existing?.archivedAt,'Архивный договор доступен только для просмотра');
-      need(existing||!activePaymentContract(user),'Новый договор добавляет администратор');
+      need(!user.firstOffer&&(existing||!activePaymentContract(user)),'Новый договор добавляет администратор');
       need(!existing?.ends||ends===existing.ends,'Даты сохранённого договора может исправить администратор');
       const hasAgreement=existing&&(existing.renewals?.length||user.contractRenewals?.some(entry=>
         entry.contractDate===date&&entry.previousEnds===existing.ends));
@@ -1879,7 +2167,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     checkContractPeriod(contract,start,end);
     const maximum=maximumWorkDays(contract);
     need(serviceDays(start,end)>=3&&serviceDays(start,end)<=maximum,'Для нового комплекта укажите период от 3 до '+maximum+' календарных дней');
-    need(contract.type!=='author'||services.every(row=>row.kind==='work'),'В авторский заказ можно включить только произведения');
+    need(fitsContract(contract,services),positionWarning(contract));
     need(user.requisites?.fullName,'Укажите ФИО по договору в разделе «Договоры и реквизиты»');
     const orderDate=get('orderDate')||item.documentDates?.orderDate||start;
     const actDate=get('actDate')||item.documentDates?.actDate||(user.testRun?end:'');
@@ -1898,9 +2186,10 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       'Номер комплекта уже занят. Укажите фактический номер последнего акта ещё раз');
     const version=workFingerprint(item.work,[item.workPeriod,dates,contract.date,contract.ends,user.requisites,paymentTemplateVersion]);
     if(same&&item.documentDraft.version===version&&item.documentDraft.file) return {location:'?case='+item.id};
-    const document={number,start,end,...dates,createdDate:moscowToday(),testRun:Boolean(user.testRun),templateVersion:paymentTemplateVersion,flatServices:true,sharedPeriod:true,contract:{date:contract.date,customer:paymentCustomer,type:contract.type||'services'},
+    const document={number,start,end,...dates,createdDate:moscowToday(),testRun:Boolean(user.testRun),templateVersion:paymentTemplateVersion,flatServices:true,sharedPeriod:true,contract:{date:contract.date,customer:contract.customer||paymentCustomer,type:contract.type||'mixed',generatedType:contract.generatedType},
       requisites:structuredClone(user.requisites),contractorName:transitionContractName(user).parts,services,total:services.reduce((sum,row)=>sum+row.amount,0)};
     document.fileName=paymentDocumentName(document);
+    need(amountsMatch(services,document.total),'Сверьте количество, цену и сумму каждой строки в детализации');
     const bytes=renderPaymentPdf(document);
     discardDocumentPreview(state,item);
     const key=id();
@@ -1934,7 +2223,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       const contract=paymentContractForCase(owner,item);
       checkWorkWindow(state,item,start,end);
       if(shared||contract) checkContractPeriod(contract,start,end);
-      if(contract?.type==='author') need(kind==='work','В авторский заказ можно включить только произведения');
+      need(permitsPosition(contract,kind),positionWarning(contract));
       need(workPositionTitles(title).length===1,'Укажите одну услугу в строке. Остальные услуги добавьте отдельно');
       need(item.label||overlapsPaymentMonth(item.period,start,end),'Период работ должен хотя бы частично приходиться на расчётный месяц');
       const mode=get('paymentMode');
@@ -1976,6 +2265,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
           const amount=String(amounts[index]).trim();
           const kind=kinds[index];
           if(!componentTitle&&!amount) continue;
+          need(permitsPosition(contract,kind),positionWarning(contract));
           need(componentTitle&&componentTitle.length<=500&&['service','work'].includes(kind)&&/^\d{1,10}$/.test(amount)&&Number(amount)>0,
             'Для каждой строки детализации укажите вид, название и сумму в целых рублях');
           need(workPositionTitles(componentTitle).length===1,'Укажите одну услугу или произведение в каждой строке');
@@ -2078,6 +2368,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const transition=transitions[action];
     need(transition && (user.role===transition[0]||accountant) && item.status===transition[1],'Проверьте текущий этап и права');
     if(['prepared','paid'].includes(action)) {
+      need(!item.paid&&item.owner!==user.id,'Выплата уже отмечена или недоступна для самостоятельного подтверждения');
       need(get('caseVersion')===String(item.version),'Заявка изменилась. Обновите страницу, чтобы оплатить актуальный комплект');
     }
     if(['accept','send'].includes(action)) {
@@ -2099,11 +2390,12 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       checkContractPeriod(contract,start,end);
       need(owner.requisites?.fullName,'Укажите ФИО по договору в карточке подрядчика');
       const number=contract.next||1;
-      need(contract.type!=='author'||services.every(row=>row.kind==='work'),'В авторский заказ можно включить только произведения');
+      need(fitsContract(contract,services),positionWarning(contract));
       const document={number,start,end,createdDate:moscowToday(),testRun:Boolean(user.testRun),
-        flatServices:contract.type==='author',contract:{date:contract.date,customer:paymentCustomer,type:contract.type||'services'},
+        flatServices:true,contract:{date:contract.date,customer:contract.customer||paymentCustomer,type:contract.type||'mixed',generatedType:contract.generatedType},
         requisites:structuredClone(owner.requisites),contractorName:transitionContractName(owner).parts,services,total:report.amount};
       document.fileName=paymentDocumentName(document);
+      need(amountsMatch(services,document.total),'Сверьте количество, цену и общую сумму отчёта с детализацией');
       const bytes=renderPaymentPdf(document);
       const key=id();
       db.prepare('INSERT INTO files VALUES (?,?)').run(key,bytes);
@@ -2147,11 +2439,19 @@ async function payload(req) {
   const bytes=Buffer.concat(chunks);
   if(type.startsWith('multipart/form-data')) {
     const data=await new Response(bytes,{headers:{'content-type':type}}).formData();
+    if(data.get('action')==='plan-stage'&&data.get('op')==='bulk'){
+      const files=new Map();
+      for(const [key,file] of data)if(key.startsWith('proofexpert-')&&typeof file!=='string'&&file.size){
+        need(file.size<=8*1024*1024&&/\.pdf$/i.test(file.name),'Подтверждение должно быть в PDF до 8 МБ');
+        files.set(key.slice(5),{name:'confirmation.pdf',bytes:Buffer.from(await file.arrayBuffer())});
+      }
+      return {data,upload:files};
+    }
     const file=data.get('file');
     let upload=null;
     if(file && typeof file!=='string' && file.size) {
       const name=file.name.replace(/[\x00-\x1f\\/]/g,'_').slice(0,180);
-      need(file.size<=8*1024*1024 && /\.(pdf|docx|xlsx|jpg|jpeg|png)$/i.test(name),'Выберите PDF, DOCX, XLSX, JPEG или PNG до 8 МБ');
+      need(file.size<=8*1024*1024 && (/\.(pdf|docx|xlsx|jpg|jpeg|png)$/i.test(name)||data.get('action')==='vault-batch'&&/\.zip$/i.test(name)||data.get('action')==='vault-upload'&&/\.heic$/i.test(name)),'Выберите PDF, DOCX, XLSX, JPEG или PNG до 8 МБ');
       upload={name,bytes:Buffer.from(await file.arrayBuffer())};
     }
     return {data,upload};
@@ -2178,7 +2478,70 @@ function importRoster(state,path) {
   }
 }
 export let handleRequest;
-if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
+// Local operator only. Pin the reviewed archive file and verify both identities before reuse.
+if(process.argv[2]==='--prepare-correction'){
+  const [uid,period,oldDate,newDate,amount,hash,newEnd]=process.argv.slice(3);
+  if(newEnd)checkTerm(newDate,newEnd);
+  const bytes=originalsDb().prepare('SELECT bytes FROM originals WHERE hash=?').get(hash)?.bytes;
+  need(bytes&&originalHash(bytes)===hash,'Проверенный оригинал отсутствует');
+  const [org,person]=JSON.parse(execFileSync(process.env.SMZ_PDF_PYTHON||'python3',['-c',`import io,sys,json,zipfile,xml.etree.ElementTree as ET
+z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+assert z.getinfo('word/document.xml').file_size < 5000000
+doc=ET.fromstring(z.read('word/document.xml'))
+cells=[[''.join(n.text or '' for n in p.iter() if n.tag.endswith('}t')).strip() for p in t.iter() if p.tag.endswith('}p')] for t in doc.iter() if t.tag.endswith('}tc')]
+print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:bytes}));
+  const result=change(state=>{
+    const owner=state.users.find(u=>u.id===uid&&u.role==='staff'&&u.active);
+    need(owner,'Карточка не найдена');
+    const flow=continuation(owner);
+    const fix=unsignedFirstSet(state,owner,archiveEntries);
+    const d=fix?.item.document;
+    const pending=flow.proposal;
+    need(!pending||newEnd&&!pending.applied&&pending.date===newDate&&pending.ends===renewalEnd(newDate)&&
+      pending.type===flow.contract.type&&state.files.some(f=>f.id===pending.file&&f.owner===uid&&f.type==='contract-proposal')&&
+      (!pending.correctItem||pending.correctItem===fix?.item.id),'Проект изменился. Проверьте договор');
+    need(flow.contract?.date===oldDate&&fix&&fix.item.period===period&&String(d.total)===amount&&
+      d.orderDate===newDate&&d.contract.type===flow.contract.type,'Проверьте договор и неподписанный комплект');
+    const normalize=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+    const inn=s=>String(s).match(/ИНН\D{0,4}(\d{12})/u)?.[1];
+    need(org.length>=12&&person.length>=10&&org[0].startsWith('Заказчик')&&person[0].startsWith('Исполнитель')&&
+      person[1].startsWith('Гражданка')&&person[3].startsWith('Паспорт')&&person[5].startsWith('Адрес')&&
+      normalize('ИП '+org[2])===normalize(paymentCustomer)&&inn(org[4])&&
+      normalize(person[2])===normalize(owner.requisites?.fullName)&&inn(person[4])&&inn(person[4])===owner.requisites.inn&&
+      normalize(person[2])===normalize(d.requisites?.fullName)&&inn(person[4])===d.requisites.inn,
+      'Реквизиты отличаются. Нужна ручная проверка');
+    const data=new URLSearchParams({user:uid,previousDate:oldDate,previousEnd:flow.contract.ends,
+      generate:'1',correctDate:'on',correctFile:fix.file.id,contractDate:newDate,contractType:d.contract.type,
+      customerName:paymentCustomer,customerDetails:org.slice(3,12).join('\n'),civilStatus:'Гражданка',
+      personalDetails:[person[3],person[5],person[9]].join('\n')});
+    const actor={role:'admin',id:'local-operator',name:'Администратор'};
+    if(newEnd){
+      need(pending&&owner.contracts.filter(c=>!c.archivedAt&&!c.testFixture).length===1,'Сверьте активные договоры');
+      data.set('ends',newEnd);
+      data.set('offer',pending.file);
+      handle(state,actor,data,'contract-cancel-offer');
+    }
+    handle(state,actor,data,'contract-offer');
+    const p=continuation(owner).proposal;
+    need(p?.preparedId&&p.correctItem===fix.item.id,'Не удалось подготовить комплект');
+    if(newEnd){
+      const c=flow.contract;
+      const before=structuredClone(c);
+      delete before.continuation;
+      Object.assign(c,{date:p.date,ends:p.ends,customer:p.customer,generatedType:p.generatedType,
+        continuation:{ends:p.ends,mode:'replacement',proposal:p}});
+      (owner.continuationHistory??=[]).push({action:'correct-unfiled-date',at:stamp(),by:actor.id,before,date:p.date,ends:p.ends});
+      for(const r of owner.contractRenewals||[])if(r.contractDate===oldDate&&!r.submission&&!r.approvedAt&&!r.supersededAt)r.supersededAt=stamp();
+      applyNewSet(state,owner,actor,oldDate,c,p,fix);
+      p.applied=true;
+      p.snapshot=digest(JSON.stringify(fix.item.document));
+      need(activePaymentContract(owner)===c&&fix.item.document.contract.date===newDate&&p.ends===newEnd&&
+        continuation(owner).proposal===p&&fix.item.document.total===d.total,'Не удалось проверить замену');
+    }
+    return {start:p.date,end:p.ends,number:d.number,total:d.total/100,rows:d.services.length,awaiting:'contract-sign'};
+  });
+  console.log(JSON.stringify(result));
+}else if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
   const address=email(process.env.SMZ_ADMIN_EMAIL || '');
   const password=process.env.SMZ_ADMIN_PASSWORD || '';
   const name=(process.env.SMZ_ADMIN_NAME || '').trim();
@@ -2415,7 +2778,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
     const requestArea=requestedUrl.pathname==='/requests'||requestedUrl.pathname.startsWith('/requests/');
     const csrf=digest('requests-form|'+token);
     const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
-    if(isLaunch||isTranscriber) headers['Content-Security-Policy']+="; connect-src 'self'";
+    if(isLaunch||isTranscriber||['/finance/','/finance/documents/','/smz/'].includes(requestedUrl.pathname)) headers['Content-Security-Policy']+="; connect-src 'self'";
     const currentSession=sessionFor(read(),token);
     if(currentSession&&currentSession.expires<Date.now()+364*86400000) {
       change(state=>{const session=sessionFor(state,token);if(session)session.expires=Date.now()+365*86400000;});
@@ -2831,6 +3194,11 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         if(!file) return reply(404,'Не найдено','text/plain; charset=utf-8');
         return reply(200,file.bytes,'text/csv; charset=utf-8',{'Content-Disposition':'attachment; filename="'+file.name+'"'});
       }
+      if(req.method==='GET'&&['/smz/original','/smz/originals.zip','/smz/originals.xlsx'].includes(path)){
+        const state=read(),actor=userFor(state,token);
+        if(actor?.role!=='admin'||actor.testRun||!actor.password||!canFinance(actor)||previewFor(state,token,actor))return reply(403,'Доступ закрыт','text/plain; charset=utf-8');
+        return serveOriginals(state,actor,path,url.searchParams,reply);
+      }
       if(req.method==='GET'&&path===prefix+'/signed-documents.zip') {
         const state=read(), actor=userFor(state,token);
         if(actor?.role!=='admin'||!actor.password||!canFinance(actor)||previewFor(state,token,actor)) {
@@ -2864,6 +3232,15 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
       trafficStage='body';
       const {data,upload}=await payload(req);
       const action=text(data,'action');
+      if(['vault-review','vault-upload','vault-batch'].includes(action)){
+        const state=read(),actor=userFor(state,token);
+        need(actor?.role==='admin'&&!actor.testRun&&actor.password&&canFinance(actor)&&!previewFor(state,token,actor),'Архив закрыт');
+        if(action==='vault-batch'){
+          try{return reply(200,JSON.stringify(vaultBatch(actor,data,upload)),'application/json')}
+          catch{return reply(200,JSON.stringify({error:'Не удалось загрузить ZIP. Проверьте имена, форматы и размеры файлов.'}),'application/json')}
+        }
+        return reply(303,'','text/plain',{Location:saveVault(state,actor,data,upload)});
+      }
       trafficReport=action==='ad-weekly-report'?'weekly':action==='ad-report'?'monthly':undefined;
       trafficStage='session';
       if(action==='login') {
@@ -2927,6 +3304,9 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         }
         return outcome;
       });
+      if(result.contractPreview) return reply(200,result.contractPreview,'application/pdf',{
+        'Content-Disposition':'inline; filename="contract-preview.pdf"','Cache-Control':'private, no-store'
+      });
       if(trafficReport) trafficStage='saved';
       if(result.newPasswordToken) return reply(303,'','text/plain',{Location:result.returnTo||'/','Set-Cookie':sessionCookie(result.newPasswordToken)});
       if(result.passwordChanged) return redirect('?changed=1',{'Set-Cookie':sessionCookie('',0)});
@@ -2940,6 +3320,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         if(res.headersSent)return res.destroy();
         return requestsError(error instanceof Rejection?error.message:'Сервис заявок временно недоступен. Повторите отправку из формы с тем же номером.',error instanceof Rejection?400:502);
       }
+      if(error instanceof Rejection&&req.headers['x-plan-action']==='1')return reply(400,error.message,'text/plain; charset=utf-8');
       if(error instanceof Rejection) return page(url.search,error.message,400);
       console.error('Request failed:',error.code || error.name);
       return reply(500,'Ошибка сервиса','text/plain; charset=utf-8');
@@ -2972,4 +3353,165 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
     superviseExports();
     setInterval(superviseExports, 15000).unref();
   }
+}
+
+
+function originalFormat(b){
+  if(b.subarray(0,5).toString()==='%PDF-'&&b.subarray(-4096).includes('%%EOF'))return 'pdf';
+  if(b.subarray(0,8).toString('hex')==='89504e470d0a1a0a')return 'png';
+  if(b.subarray(0,3).toString('hex')==='ffd8ff')return 'jpg';
+  if(b.subarray(4,8).toString()==='ftyp'&&['heic','heix','mif1'].includes(b.subarray(8,12).toString()))return 'heic';
+  if(b.subarray(0,4).toString('hex')==='504b0304'&&b.includes('word/document.xml')&&!b.includes('vbaProject.bin'))return 'docx';
+  return '';
+}
+function saveVault(state,user,data,upload){
+  const archive=originalsDb(),get=k=>text(data,k,400),edit=get('action')==='vault-review';
+  const uid=get('owner'),item=get('paymentId'),kind=get('kind'),decision=get('decision'),reason=get('reason');
+  const owner=state.users.find(u=>u.id===uid&&u.role==='staff'&&!u.guest&&!u.testRun);
+  const c=state.cases.find(c=>c.id===item&&c.owner===uid&&!c.testRun&&c.status!=='cancelled');
+  need(owner&&(!item||c),'Проверьте исполнителя и выбранную выплату');
+  need(Object.hasOwn(docKinds,kind)&&['review','executor','verified','excluded'].includes(decision)&&reason,'Проверьте тип файла и укажите основание');
+  const cd=get('contract')||c?.document?.contract?.date||'',period=get('workMonth')||c?.period||'';
+  need((!cd||clean(cd))&&(!period||/^\d{4}-(0[1-9]|1[0-2])$/.test(period)),'Проверьте дату и месяц');
+  const verified=decision==='verified';
+  if(verified){
+    if(['contract','renewal'].includes(kind))need(cd,'Для договора или соглашения укажите дату договора');
+    if(c){
+      need(c.period===period,'Месяц работ не совпадает с выплатой');
+      need(!c.document?.contract?.date||cd===c.document.contract.date,'Проверьте дату договора в выплате');
+      if(['order','act','pair'].includes(kind)&&c.document?.number)need(String(c.document.number)===get('number'),'Проверьте номер комплекта');
+    }
+  }
+  const changes={owner:uid,item,kind,contract:cd,period,number:get('number'),verified,signature:decision,excluded:decision==='excluded'};
+  const key=edit?get('entry'):'manual-'+id();
+  archive.exec('BEGIN IMMEDIATE');
+  try{
+    let before;
+    if(edit){
+      const f=archiveIndex(state).entries.find(f=>f.id===key);
+      need(f&&!f.broken&&!f.draft&&!f.old&&String(f.revision)===get('revision'),'Файл недоступен или уже изменён. Обновите страницу');
+      before=JSON.parse(archive.prepare('SELECT meta FROM entries WHERE id=?').get(key).meta);
+      archive.prepare('UPDATE entries SET meta=?,revision=revision+1 WHERE id=?').run(JSON.stringify({...before,...changes}),key);
+    }else{
+      const format=upload&&originalFormat(upload.bytes);
+      need(format&&new RegExp('\\.'+(format==='jpg'?'jpe?g':format)+'$','i').test(upload.name),'Проверьте содержимое и расширение файла');
+      const checksum=originalHash(upload.bytes);
+      need(!archiveEntries().some(f=>f.hash===checksum&&f.owner===uid&&f.item===item&&f.kind===kind&&!f.excluded),'Файл уже есть в архиве. Откройте существующую запись');
+      storeOriginal({...changes,name:upload.name,format,at:stamp()},upload.bytes,'manual',key);
+    }
+    archiveEvent(user.id,edit?'review':'upload',{id:key,reason,before,changes});
+    archive.exec('COMMIT');
+  }catch(e){archive.exec('ROLLBACK');throw e}
+  return '/finance/documents/?vault=people&who='+encodeURIComponent(uid)+'&file='+encodeURIComponent(key);
+}
+function vaultWorkbook(rows){
+  const xml=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const data=[['Исполнитель','Месяц','Договор','№','Сумма акта, ₽','Дата оплаты','Оплата, ₽','Статус','Что проверить','Карточка'],
+    ...rows.map(c=>[c.name,c.period,c.contract,c.number,c.total!=null?c.total/100:'',c.paid?.date,c.paid?.amount!=null?c.paid.amount/100:'',docStatus[c.result],c.issues.join('\n'),'https://tech.gomolodost.ru/finance/contractors/'+encodeURIComponent(c.owner)+'/'])];
+  const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relationships=(type,target)=>'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="'+rel+'/'+type+'" Target="'+target+'"/></Relationships>';
+  const hyperlinks=rows.map((r,i)=>'<hyperlink ref="J'+(i+2)+'" r:id="rId'+(i+1)+'"/>').join('');
+  const content={
+    'xl/worksheets/_rels/sheet1.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+rows.map((r,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/hyperlink" TargetMode="External" Target="'+xml(data[i+1][9])+'"/>').join('')+'</Relationships>',
+    '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '_rels/.rels':relationships('officeDocument','xl/workbook.xml'),
+    'xl/workbook.xml':'<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets><sheet name="Сверка" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':relationships('worksheet','worksheets/sheet1.xml'),
+    'xl/worksheets/sheet1.xml':'<worksheet xmlns="'+ns+'" xmlns:r="'+rel+'"><cols><col min="1" max="1" width="38" customWidth="1"/><col min="2" max="8" width="19" customWidth="1"/><col min="9" max="10" width="85" customWidth="1"/></cols><sheetData>'+data.map((r,i)=>'<row r="'+(i+1)+'">'+r.map(v=>typeof v==='number'?'<c><v>'+v+'</v></c>':'<c t="inlineStr"><is><t>'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData><autoFilter ref="A1:J'+data.length+'"/>'+(hyperlinks?'<hyperlinks>'+hyperlinks+'</hyperlinks>':'')+'</worksheet>'
+  };
+  return signedDocumentsZip(Object.keys(content).map(name=>({file:{id:name},internal:name})),{get:name=>({bytes:Buffer.from(content[name])})});
+}
+function serveOriginals(state,user,path,q,reply){
+  const index=archiveIndex(state);
+  const {rows,files}=selectOriginals(index,q);
+  const load=f=>{
+    const row=originalsDb().prepare('SELECT bytes FROM originals WHERE hash=?').get(f.hash);
+    need(row?.bytes.length&&originalHash(row.bytes)===f.hash,'Ошибка сверки оригинала');
+    return Buffer.from(row.bytes);
+  };
+  if(path.endsWith('.xlsx')){
+    archiveEvent(user.id,'report',{count:rows.length});
+    return reply(200,vaultWorkbook(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',{'Content-Disposition':'attachment; filename="audit.xlsx"'});
+  }
+  if(path.endsWith('.zip')){
+    const parts=[[]];let n=0;
+    const seen=new Set();
+    for(const f of files.filter(f=>!f.broken)){
+      const key=(f.owner||f.folder)+'/'+f.hash;
+      if(seen.has(key))continue;
+      seen.add(key);
+      if(n+f.size>40*1024*1024){parts.push([]);n=0}
+      parts.at(-1).push(f);n+=f.size;
+    }
+    const part=Number(q.get('part')||0);
+    if(parts.length>1&&!q.has('part')){
+      const links=parts.map((p,i)=>{q.set('part',i);return '<p><a href="?'+q.toString().replaceAll('&','&amp;')+'">Часть '+(i+1)+' · '+p.length+' файлов</a></p>'});
+      return reply(200,'<!doctype html><meta charset="utf-8"><h1>Скачать архив по частям</h1>'+links.join(''));
+    }
+    need(parts[part]?.length,'Нет доступных файлов');
+    const chosen=parts[part],lookup=new Map(chosen.map(f=>[f.id,f]));
+    const items=chosen.map(f=>({file:{id:f.id,name:[f.period,docKinds[f.kind],f.name].filter(Boolean).join(' — ')},folder:index.people.find(u=>u.id===f.owner)?.name||f.folder||'Проверить'}));
+    items.push({file:{id:'index'},internal:'audit.xlsx'});
+    const bytes=signedDocumentsZip(items,{get:key=>({bytes:key==='index'?vaultWorkbook(rows):load(lookup.get(key))})});
+    archiveEvent(user.id,'zip',{ids:[...lookup.keys()]});
+    return reply(200,bytes,'application/zip',{'Content-Disposition':'attachment; filename="originals-'+(part+1)+'.zip"'});
+  }
+  const f=index.entries.find(f=>f.id===q.get('id'));
+  if(!f||f.broken)return reply(404,'Файл недоступен','text/plain; charset=utf-8');
+  const b=load(f),mime=({pdf:'application/pdf',png:'image/png',jpg:'image/jpeg'})[originalFormat(b)];
+  const inline=!!mime&&q.get('open')==='1';
+  archiveEvent(user.id,inline?'open':'download',{id:f.id});
+  return reply(200,b,inline?mime:'application/octet-stream',{'Content-Disposition':(inline?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(f.name.replace(/[\x00-\x1f\\/]/g,'_')).replace(/['()]/g,ch=>'%'+ch.charCodeAt(0).toString(16))});
+}
+
+function unpackOriginals(bytes){
+  const files=[];
+  const e=bytes.lastIndexOf(Buffer.from([80,75,5,6]));
+  const invalid='Нужен обычный ZIP без шифрования, до 80 файлов и 24 МБ после распаковки';
+  need(e>=0&&e+22<=bytes.length&&bytes.readUInt16LE(e+10)<=100,invalid);
+  let p=bytes.readUInt32LE(e+16),total=0;
+  for(let i=0;i<bytes.readUInt16LE(e+10);i++){
+    need(p+46<=e&&bytes.readUInt32LE(p)===0x02014b50,invalid);
+    const flags=bytes.readUInt16LE(p+8),method=bytes.readUInt16LE(p+10),sum=bytes.readUInt32LE(p+16);
+    const packed=bytes.readUInt32LE(p+20),size=bytes.readUInt32LE(p+24),len=bytes.readUInt16LE(p+28),offset=bytes.readUInt32LE(p+42);
+    const path=bytes.subarray(p+46,p+46+len).toString('utf8');
+    need(!(flags&1)&&[0,8].includes(method)&&!(bytes.readUInt16LE(p+38)>>12===10)&&path.length<=380&&
+      !/[\u0000-\u001f\uFFFD\\:]/.test(path)&&!path.startsWith('/')&&!path.split('/').includes('..')&&offset+30<=e,invalid);
+    p+=46+len+bytes.readUInt16LE(p+30)+bytes.readUInt16LE(p+32);
+    if(path.endsWith('/'))continue;
+    total+=size;
+    need(size>0&&size<=8*1024*1024&&total<=24*1024*1024&&files.length<80&&bytes.readUInt32LE(offset)===0x04034b50,invalid);
+    const start=offset+30+bytes.readUInt16LE(offset+26)+bytes.readUInt16LE(offset+28);
+    need(start+packed<=e,invalid);
+    const raw=bytes.subarray(start,start+packed);
+    const b=method===0?raw:inflateRawSync(raw,{maxOutputLength:size});
+    need(b.length===size&&crc32(b)===sum,invalid);
+    const format=originalFormat(b);
+    need(format&&new RegExp('\\.'+(format==='jpg'?'jpe?g':format)+'$','i').test(path),'Не поддерживается файл '+path);
+    files.push({path,format,bytes:b,name:path.split('/').at(-1)});
+  }
+  need(files.length,'В архиве нет документов');
+  return files;
+}
+function vaultBatch(actor,data,upload){
+  const archive=originalsDb();
+  need(upload?.bytes&&/\.zip$/i.test(upload.name),'Выберите ZIP до 8 МБ');
+  const files=unpackOriginals(upload.bytes),hash=originalHash(upload.bytes);
+  const known=new Set(archiveEntries().map(f=>f.hash));
+  if(!text(data,'confirmHash'))return {preview:files.map(f=>({name:f.path,size:f.bytes.length,copy:known.has(originalHash(f.bytes))})),hash};
+  need(text(data,'confirmHash')===hash,'Состав ZIP изменился. Проверьте его заново.');
+  archive.exec('BEGIN IMMEDIATE');
+  try{
+    let added=0;
+    for(const f of files){
+      const key='zip-'+originalHash(Buffer.from(hash+'|'+f.path+'|'+originalHash(f.bytes)));
+      if(archive.prepare('SELECT id FROM entries WHERE id=?').get(key))continue;
+      storeOriginal({name:f.name,path:f.path,format:f.format,folder:upload.name,kind:'other',at:stamp(),verified:false,group:hash},f.bytes,'manual',key);
+      added++;
+    }
+    archiveEvent(actor.id,'batch',{hash,added});
+    archive.exec('COMMIT');
+    return {added};
+  }catch(e){archive.exec('ROLLBACK');throw e}
 }

@@ -211,3 +211,53 @@ for (const dates of document.querySelectorAll('[data-payout-document-dates]')) {
   dates.addEventListener('change',update);
   update();
 }
+
+for(const box of document.querySelectorAll('[data-contract-boundary]')){
+  const {contractEnd,workEnd,earliest,duplicateDates,review}=JSON.parse(box.dataset.contractBoundary);
+  const field=box.querySelector('input'),message=box.querySelector('[role=status]');
+  const fmt=d=>d.split('-').reverse().join('.');
+  function checkDate(){
+    const d=field.value,issues=[];
+    if(d&&d<=contractEnd)issues.push('Предыдущий договор действует по '+fmt(contractEnd)+'.');
+    if(d&&d<=workEnd)issues.push('Предыдущие работы заканчиваются '+fmt(workEnd)+'.');
+    if(d&&duplicateDates.includes(d))issues.push('Договор с этой датой уже зарегистрирован.');
+    const error=issues.join(' ')+(issues.length&&earliest?' Укажите дату с '+fmt(earliest)+'.':'');
+    field.setCustomValidity(error);
+    message.textContent=!d?'':error||(review?'По проверенным датам пересечений нет. Сверьте спорные записи.':'Пересечений нет.');
+    message.style.color=error?'#a12020':review?'#795008':'#146541';
+    for(const button of field.form.querySelectorAll('button:not([type=button])'))button.disabled=!!error;
+  }
+  box.querySelector('button')?.addEventListener('click',()=>{field.value=earliest;checkDate();field.focus()});
+  field.addEventListener('input',checkDate);
+  field.addEventListener('change',checkDate);
+  window.addEventListener('pageshow',checkDate);
+  checkDate();
+}
+
+for(const form of document.querySelectorAll('[data-vault-batch]')){
+  const input=form.querySelector('input[type=file]'),confirm=form.querySelector('[name=confirmHash]');
+  const message=form.querySelector('[role=status]'),button=form.querySelector('button');
+  input.addEventListener('change',()=>{confirm.value='';message.textContent='';button.textContent='Проверить ZIP'});
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    button.disabled=true;input.disabled=false;
+    const body=new FormData(form);
+    input.disabled=true;
+    try{
+      const response=await fetch(form.action,{method:'POST',body});
+      if(!response.ok||!response.headers.get('content-type')?.includes('application/json'))throw Error('Проверьте вход, размер и формат ZIP.');
+      const result=await response.json();
+      if(result.error)throw Error(result.error);
+      if(result.preview){
+        confirm.value=result.hash;
+        message.replaceChildren(...result.preview.map(f=>{
+          const p=document.createElement('p');p.textContent=f.name+' · '+f.size+' байт'+(f.copy?' · уже есть':'');return p;
+        }));
+        button.textContent='Загрузить на сверку · '+result.preview.length;
+      }else{
+        form.reset();confirm.value='';button.textContent='Проверить ZIP';message.textContent='Добавлено на сверку · '+result.added;
+      }
+    }catch(error){message.textContent=error.message}
+    finally{button.disabled=false;input.disabled=false}
+  });
+}

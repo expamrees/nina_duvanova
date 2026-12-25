@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {usesServiceRates} from './payment-documents.mjs';
 
 export function canManageTaxPlan(state,user) {
@@ -130,4 +131,55 @@ export function signedRegistry(state,{period,types,person,sort}) {
     group.files.sort((a,b)=>b.period.localeCompare(a.period)||String(b.file.at||'').localeCompare(String(a.file.at||'')));
     return group;
   }).sort((a,b)=>a.user.name.localeCompare(b.user.name,'ru')*(sort==='desc'?-1:1));
+}
+
+// A payment instruction is a reservation, never a bank transfer.
+const signature=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const batchKey=rows=>signature(rows.map(r=>r.version).sort());
+export function payoutRows(state,period,commissions) {
+  const result=[];
+  const names=new Map(state.users.map(u=>[u.id,u]));
+  const add=(kind,id,owner,amount,stage,reason,basis,extra={})=>{
+    if(!Number.isSafeInteger(amount)||amount<=0)return;
+    const key=kind+'-'+id;
+    const mark=state.planMarks?.[period]?.[key];
+    const fingerprint=signature([key,period,amount,basis]);
+    const stale=mark?.basis&&mark.basis!==fingerprint;
+    if(kind==='ad'&&stage==='ready'&&mark?.basis&&!stale)stage='prepared';
+    if(stale&&stage==='prepared')stage='ready';
+    const warning=stage!=='paid'&&(stale||mark?.warning);
+    const version=signature([fingerprint,stage,mark?.at,extra.revision]);
+    result.push({key,kind,id,owner,name:names.get(owner)?.name||extra.name||'Нет имени',amount,stage,reason,
+      fingerprint,version,warning,...extra});
+  };
+  for(const {user,item:t} of adminRows(state,period)){
+    const {amount}=paymentPlanAmount(user,t,period);
+    const files=t?state.files.filter(f=>f.item===t.id&&['act','signed','generated-act'].includes(f.type)).map(f=>f.id):[];
+    const report=t?.reports.at(-1);
+    const eligible=t&&['payment','prepared'].includes(t.status)&&report?.amount===amount&&
+      (!t.document||t.document.total===amount)&&(!t.contractorFirst||state.files.some(f=>f.item===t.id&&['signed','act'].includes(f.type)));
+    const stage=t?.paid?'paid':eligible?t.status==='prepared'?'prepared':'ready':'waiting';
+    const reason=t?.paid?(t.status==='closed'?'Выплата закрыта':t.status==='receipt'?
+      state.files.some(f=>f.item===t.id&&f.type==='receipt')?'Чек на проверке':'Ожидается чек':'Оплачено'):
+      ({draft:'Заявка не отправлена',revision:'Возвращено на исправление',review:'Заявка подана · проверить',documents:'Подготовить документы',
+        signature:'Ожидается подпись',payment:'Сверить сумму и документы',prepared:'Сверить сумму и документы'})[t?.status]||'Ожидается заявка';
+    add('case',t?.id||'pending-'+user.id,user.id,amount,stage,reason,[t?.document,report,files,t?.work,user.requisites],
+      {item:t,user,revision:t?.version});
+  }
+  for(const row of commissions){
+    if(row.paid)add('commissionPaid',row.owner,row.owner,row.paid,'paid','Комиссия оплачена',row.paid,{row});
+    add('ad',row.owner,row.owner,row.remaining,'ready',row.paid?'Доплата комиссии':'Комиссия',row.version,{row});
+  }
+  for(const entry of state.expertPayouts||[]){
+    const s=entry.submission;
+    if(!s||s.period!==period||s.demo)continue;
+    const person=names.get(entry.owner);
+    const pending=s.selfService&&(!s.document||!s.expertSignature||s.expertSignature.version!==s.document.version);
+    const stage=s.paid?'paid':pending||!s.approved?'waiting':s.prepared?'prepared':'ready';
+    const reason=s.paid?'Оплачено':s.returned?'Возвращено эксперту':pending?
+      s.document?'Ожидается подпись эксперта':'Заявка подана · подготовить акт':'Заявка подана · согласовать';
+    add('expert',entry.id,entry.owner,s.amount,stage,reason,[s.lines,s.document,s.expertSignature,s.approved,person?.requisites,person?.expertProfile],
+      {entry,user:person,name:entry.name,revision:s.prepared?.at});
+  }
+  return result.sort((a,b)=>a.name.localeCompare(b.name,'ru'));
 }

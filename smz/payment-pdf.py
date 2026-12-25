@@ -19,7 +19,50 @@ def date(value):
     return '.'.join(reversed(value.split('-')))
 
 
+def contract_pdf(doc, body, title):
+    author = doc['contractType'] == 'author'
+    role = 'Автор' if author else 'Исполнитель'
+    heading = 'ДОГОВОР АВТОРСКОГО ЗАКАЗА' if author else 'ДОГОВОР ВОЗМЕЗДНОГО ОКАЗАНИЯ УСЛУГ'
+    customer = doc['customer'].replace('ИП ', 'Индивидуальный предприниматель ', 1)
+    performer = doc['performerCaption']
+    if doc['contractType'] != 'ip':
+        performer = doc['status'] + ' Российской Федерации ' + performer
+    def cell(text):
+        return Paragraph(escape(text).replace('\n', '<br/>'), body)
+    def parties(left, right):
+        return LongTable([[cell('Заказчик'), cell(role)], [cell(left), cell(right)]],
+                         colWidths=[245, 245], splitInRow=1, style=[
+                             ('GRID', (0, 0), (-1, -1), .4, colors.grey),
+                             ('VALIGN', (0, 0), (-1, -1), 'TOP')])
+    year, month, day = doc['contractDate'].split('-')
+    months = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+    place_date = LongTable([[cell('г. Санкт-Петербург'), Paragraph(
+        f'{day} {months[int(month)-1]} {year} г.', ParagraphStyle('Date', parent=body, alignment=2))]],
+        colWidths=[245, 245])
+    story = [Paragraph(heading, title), place_date,
+             parties(customer, performer), Spacer(1, 12)]
+    counters = [0, 0, 0]
+    section = ParagraphStyle('Section', parent=body, fontSize=11, spaceBefore=8, keepWithNext=True)
+    for level, text in doc['clauses']:
+        if level >= 0:
+            counters[level] += 1
+            for index in range(level + 1, len(counters)):
+                counters[index] = 0
+            prefix = '.'.join(map(str, counters[:level + 1])) + '. '
+        else:
+            prefix = '— ' if level == -1 else ''
+        story.append(Paragraph(escape(prefix + text), section if level in (0, -2) else body))
+    story.append(parties(customer + '\n' + doc['org'], performer + '\n' + doc['details']))
+    story.append(KeepTogether([Spacer(1, 14), cell('Заказчик __________ ' + doc['customer']),
+                               cell(role + ' __________ ' + doc['performerSignature'])]))
+    SimpleDocTemplate(sys.stdout.buffer, leftMargin=48, rightMargin=48, topMargin=44,
+                      bottomMargin=44, title=heading).build(story)
+
+
 def renewal_pdf(document, body, title):
+    customer = document.get('customer') or 'ИП Песочников Илья Витальевич'
+    role = 'Автор' if document.get('contractType') == 'author' else 'Исполнитель'
+    ref = {'mixed': 'Разделом 7', 'author': 'разделом «Соглашение об электронном взаимодействии»'}.get(document.get('contractType'), 'Разделом 5')
     performer = document['performerCaption']
     contractor = document['performerSignature'] or performer
     def row(*values):
@@ -32,15 +75,15 @@ def renewal_pdf(document, body, title):
         LongTable([row('г. Санкт-Петербург', f"Дата пролонгации — {date(document['renewalDate'])} г.")],
                   colWidths=[262, 225]),
         Spacer(1, 13), LongTable([
-            row('Заказчик', 'Исполнитель'),
-            row('Индивидуальный предприниматель\nПесочников Илья Витальевич', performer),
+            row('Заказчик', role),
+            row(customer.replace('ИП ', 'Индивидуальный предприниматель\n', 1), performer),
         ], colWidths=[243, 244], style=[('VALIGN', (0, 0), (-1, -1), 'TOP'),
                                        ('GRID', (0, 0), (-1, -1), .5, colors.grey)]), Spacer(1, 17)]
     terms = [f"Стороны пришли к соглашению о пролонгации срока действия Договора до {date(document['newEnd'])}.",
              'Настоящее соглашение вступает в силу с момента его подписания Сторонами.',
-             'Соглашение подписывается способом, предусмотренным Разделом 5 Договора.']
+             f'Соглашение подписывается способом, предусмотренным {ref} Договора.']
     story.extend(Paragraph(escape(f'{index}. {term}'), body) for index, term in enumerate(terms, 1))
-    story += [Spacer(1, 20), LongTable([row('ЗАКАЗЧИК:\nИП Песочников И.В.', f'ИСПОЛНИТЕЛЬ:\n{contractor}'),
+    story += [Spacer(1, 20), LongTable([row('ЗАКАЗЧИК:\n' + customer, f'{role.upper()}:\n{contractor}'),
                                       row('___________________________', '___________________________')],
                                      colWidths=[243, 244], style=[('VALIGN', (0, 0), (-1, -1), 'TOP')])]
     SimpleDocTemplate(sys.stdout.buffer, leftMargin=48, rightMargin=48, topMargin=50,
@@ -131,6 +174,8 @@ def main():
     pdfmetrics.registerFont(TTFont('Contract', os.environ.get('SMZ_PDF_FONT') or str(folder / basename)))
     body = ParagraphStyle('Body', fontName='Contract', fontSize=10, leading=15, spaceAfter=9)
     title = ParagraphStyle('Title', parent=body, fontSize=15, leading=20, alignment=1)
+    if document.get('kind') == 'contract':
+        return contract_pdf(document, body, title)
     if document.get('kind') == 'expertAct':
         return expert_act(document)
     if document.get('kind') == 'renewal':
@@ -158,29 +203,22 @@ def main():
     def amount(value):
         return f"{value // 100:,}".replace(',', ' ') if flat and value % 100 == 0 else number(value)
 
-    order_terms = [
-        f'1. В период с {start} г. по {end} г. Исполнитель оказывает услуги, создает и передает '
-        'исключительные права на следующие Произведения:',
-        '2. Общая сумма вознаграждения Исполнителя рассчитывается исходя из стоимости единицы '
-        'услуги/произведения (согласно таблице выше), а также фактического количества оказанных '
-        'услуг, созданных и переданных произведений (включая исключительные права на них). '
-        'Итоговая сумма фиксируется в Акте приёма‑передачи оказанных услуг и произведений '
-        '(далее — Акт). НДС не предусмотрен.',
-        '3. Заказчик обязуется оплатить вознаграждение Исполнителю в течение 5 (пяти) календарных '
-        'дней с даты подписания Акта при отсутствии замечаний к его содержанию.',
-        '4. Способ передачи произведения устанавливается Сторонами дополнительно.',
-    ]
     act_terms = [
         f'1. Исполнитель оказал в период с {start} г. по {end} г. следующие услуги:',
-        '2. Исполнитель подтверждает передачу Заказчику исключительного права на все созданные '
-        'Произведения во исполнение Заказа Заказчика в полном объеме на весь срок защиты '
-        'исключительного права, предусмотренного ст. 1281 ГК РФ. Исполнитель заявляет об '
-        'отсутствии финансовых претензий, не предусмотренных Договором, Заказом и настоящим '
-        'Актом и иных претензий в отношении созданных произведений и оказанных услуг.',
-        '3. Общая стоимость созданных Произведений (исключительных прав на них) и оказанных услуг '
-        f"Исполнителя составляет {amount(document['total'])} рублей. НДС не предусмотрен.",
+        '2. Вышеперечисленные услуги оказаны полностью и в срок. Заказчик претензий к объему, качеству и срокам оказания услуг Исполнителя не имеет.',
+        f"3. Общая стоимость оказанных услуг Исполнителя составляет {amount(document['total'])} рублей. НДС не предусмотрен.",
         '4. Акт подписан Сторонами в порядке, предусмотренном разделом 5 Договора.',
     ]
+    mixed = document['contract'].get('type') == 'mixed'
+    if not author_order:
+        order_terms = [
+            f'1. В период с {start} г. по {end} г. Исполнитель оказывает следующие услуги:',
+            '2. Общая сумма вознаграждения Исполнителя рассчитывается исходя из стоимости единицы услуги (согласно таблице выше), а также фактического количества оказанных услуг. Итоговая сумма фиксируется в Акте приёма‑передачи оказанных услуг (далее — Акт).',
+            '3. Заказчик обязуется оплатить вознаграждение Исполнителю в течение 5 (пяти) календарных дней с даты подписания Акта при отсутствии замечаний.',
+        ]
+        if mixed:
+            order_terms[2] = '3. ' + 'Вознаграждение Исполнителя оплачивается Заказчиком в течение 7 (семи) рабочих дней со дня подписания Сторонами Акта без замечаний.'
+            act_terms[3] = act_terms[3].replace('разделом 5', 'разделом 7')
     if author_order:
         order_terms = [
             '1. Перечень создаваемых произведений Исполнителем:',
@@ -196,6 +234,9 @@ def main():
             '4. Автор не позднее следующего рабочего дня за днем получения вознаграждения обязуется зафиксировать вознаграждение в приложении «Мой налог» и направить чек об оплате Заказчику.',
             '5. Акт подписан Сторонами в порядке, предусмотренном разделом Договора “Соглашение об электронном взаимодействии”.',
         ]
+        if document['contract'].get('generatedType') == 'author':
+            order_terms[3] = '4. Вознаграждение выплачивается Заказчиком Автору в безналичной форме по реквизитам Автора, указанным в Договоре в течение 5 (пяти) дней с момента подписания Акта приема-передачи.'
+
     def table(rows, widths, act=False):
         styles = [cell, cell, count_cell, cost_cell] if act else [cell] * len(widths)
         pages.append(LongTable([[Paragraph(escape(value).replace('\n', '<br/>'), style)
@@ -251,6 +292,22 @@ def main():
             rows.append(row)
         table([headings] + (rows or [['—'] * len(headings)]), widths, act)
 
+    if mixed and work_entries:
+        period_text = f'Исполнитель создает и передает Произведение и исключительные права на него и оказывает услуги по настоящему Заказу в период с {start} г. по {end} г.'
+        if not service_entries:
+            period_text = period_text.replace(' и оказывает услуги', '')
+        fee = 'Общая сумма вознаграждения Исполнителя определяется исходя из стоимости и количества созданных и переданных Произведений (и исключительных прав на них) и оказанных услуг  и фиксируется в Акте приема-передачи оказанных услуг и Произведения (далее Акт). НДС не предусмотрен.'
+        rights = 'Исполнитель подтверждает передачу Заказчику исключительного права на все созданные Произведения во исполнение Заказа Заказчика в полном объеме на весь срок защиты исключительного права, предусмотренного ст. 1281 ГК РФ. Финансовых (не предусмотренных Договором, Заказом и Актом) и иных претензий в отношении созданных Произведений и оказанных услуг Исполнитель не имеет.'
+        total_text = f"Общая стоимость созданных Произведений (исключительных прав на них) и оказанных услуг Исполнителя составляет {amount(document['total'])} рублей. НДС не предусмотрен в связи с тем, что Исполнитель состоит на учете в налоговой инспекции в качестве плательщика налога на профессиональный доход."
+        if not service_entries:
+            fee = fee.replace(' и оказанных услуг', '').replace('оказанных услуг и ', '')
+            rights = rights.replace(' и оказанных услуг', '')
+            total_text = total_text.replace(' и оказанных услуг', '')
+        first = 3 if service_entries else 2
+        order_terms = ['1. ' + 'Перечень создаваемых произведений Исполнителем:', f'{first}. {period_text}', f'{first+1}. {fee}',
+                       f'{first+2}. ' + 'Вознаграждение Исполнителя оплачивается Заказчиком в течение 7 (семи) рабочих дней со дня подписания Сторонами Акта без замечаний.', f'{first+3}. ' + 'Способ передачи произведения устанавливается Сторонами дополнительно.']
+        act_terms = ['1. ' + f'Исполнитель в период с {start} г. по {end} г. создал следующие Произведения и передал Заказчику исключительное право на Произведения:', '2. ' + rights, '3. ' + total_text, '4. ' + 'Исполнитель не позднее следующего рабочего дня за днем получения вознаграждения обязуется зафиксировать вознаграждение в приложении «Мой налог» и направить чек об оплате Заказчику.']
+
     for act in (False, True):
         if act:
             pages.append(PageBreak())
@@ -258,7 +315,7 @@ def main():
         act_name = 'оказанных услуг' if services_only else 'оказанных услуг и Произведения'
         act_title = (f"АКТ ПРИЕМА-ПЕРЕДАЧИ ОКАЗАННЫХ УСЛУГ №{document['number']} от {act_date} г." if services_only
                      else f"АКТ приема-передачи №{document['number']} {act_name} от {act_date} г.")
-        if author_order:
+        if author_order or (work_entries and not service_entries):
             act_title = f"АКТ приема-передачи Произведения №{document['number']} от {act_date} г."
         add(act_title if act else order, title)
         if act:
@@ -273,7 +330,14 @@ def main():
         add(f'{performer_label}: {performer}')
         terms = act_terms if act else order_terms
         add(terms[0])
-        if flat:
+        if mixed and work_entries:
+            flat_table(work_entries, 'Наименование Произведения', 'Период создания', act)
+            if not act:
+                add('Дополнительные характеристики согласовываются Сторонами в онлайн-сервисе.')
+            if service_entries:
+                add('и оказал следующие услуги:' if act else '2. ' + 'Перечень услуг, оказываемых Исполнителем:')
+                flat_table(service_entries, 'Наименование услуги', 'Период оказания услуги', act)
+        elif flat:
             if service_entries:
                 flat_table(service_entries, 'Наименование услуги', 'Период оказания услуги', act)
             if work_entries:
