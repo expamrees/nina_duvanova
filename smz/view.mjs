@@ -10,7 +10,7 @@ import {validClubMonth} from './club.mjs';
 import {gcAllowed,gcConfigured,gcOffer,gcPaused,gcWorkerStatus} from './getcourse.mjs';
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
-import {adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
+import {payoutRows,batchKey,adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
 import {expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 import {confirmedPosition,contractorCatalogs,contractorGroups,generatedCatalog,isCareContractor,reportCatalogsFor,workSourceFor} from './contractor-catalogs.mjs';
 import {careRatesFor} from './care-services.mjs';
@@ -1516,6 +1516,63 @@ function latestAgreement(state,member,archive){
     (links.join('<br>')||(archive?'Файл за эту дату не найден':'Архив недоступен')+' · '+getlink('Проверить',profile+'&contract='+c.date+'#contract-dates'))+'</small>';
 }
 
+function payoutBoard(state,period,commissions,archive){
+  const rows=payoutRows(state,period,commissions);
+  const sum=list=>list.reduce((n,r)=>n+r.amount,0);
+  const group=k=>rows.filter(r=>r.stage===k);
+  const ready=group('ready'),prepared=group('prepared'),paid=group('paid'),waiting=group('waiting');
+  const metrics=[['all','Всего к выплате',rows],['ready','Подготовить платёжки',ready],['prepared','Сформированы',prepared],
+    ['paid','Оплачено',paid],['remaining','Осталось оплатить',rows.filter(r=>r.stage!=='paid')]];
+  const today=moscowToday();
+  const post=(op,r,content)=>'<form method="post" action="/finance/?period='+period+'" enctype="multipart/form-data" data-stage-form="'+op+'">'+
+    hidden('action','plan-stage')+hidden('op',op)+hidden('period',period)+hidden('target',r?.key||'')+
+    hidden('version',r?.version||batchKey(prepared))+content+'</form>';
+  const proof=(r,k)=>r.kind!=='expert'?'':'<fieldset><legend>'+esc(r.name)+' · '+money(r.amount)+'</legend>'+
+    input('Номер платёжки','number'+k,'text','','required maxlength="80"')+(r.entry.submission.selfService?
+    input('Акт с обеими подписями',(k?'proof'+k:'file'),'file','','required accept=".pdf"')+
+    check('Проверены обе подписи','signed'+k,false,true):'')+'</fieldset>';
+  const confirmation=r=>{
+    const list=r?[r]:prepared;
+    return post(r?'pay':'bulk',r,
+      (r?'':'<ul>'+list.map(x=>'<li>'+esc(x.name)+' · '+money(x.amount)+'</li>').join('')+'</ul>')+
+      input('Дата перевода','date','date',today,'required max="'+today+'"')+
+      list.map(x=>proof(x,r?'':x.key)).join('')+
+      check('Перевод по банку подтверждён · '+list.length+' на '+money(sum(list)),'confirmed',false,true)+
+      button('Подтвердить оплату'));
+  };
+  function action(r){
+    if(r.stage==='prepared')return details('Оплачено',confirmation(r))+post('undo',r,button('Отменить подготовку',true));
+    if(r.stage!=='ready')return '';
+    const box='<label class="pay-tick"><input type="checkbox" name="ready" required>Платёжка готова</label><noscript>'+button('Сохранить')+'</noscript>';
+    if(r.kind!=='expert')return post('prepare',r,box);
+    const s=r.entry.submission,c=s.document?.contract||r.user?.expertProfile;
+    const purpose=c?.purposeTemplate||(c?.number?'Оплата по договору '+(c.type==='author'?'авторского заказа':'возмездного оказания услуг')+
+      ' № '+c.number+' от '+contractDate(c.date||c.contractDate)+' г.':'');
+    return post('prepare',r,input('Назначение платежа','purpose','text',purpose,'required maxlength="300"')+box);
+  }
+  function line(r){
+    const who=r.kind==='case'?getlink(r.name,r.item?'?case='+r.item.id:'?tab=people&person='+r.owner):
+      r.kind==='expert'?'<a href="#expert-registry">'+esc(r.name)+'</a>':getlink(r.name,'?tab=ads-month&period='+period);
+    const category=r.kind==='case'?'Подрядчик':r.kind==='expert'?'Гость-эксперт':'Комиссия за трафик';
+    const reason=r.stage==='ready'?'Готово к оплате':r.stage==='prepared'?'Платёжка сформирована':r.reason;
+    const mark=state.planMarks?.[period]?.[r.key];
+    const by=mark?.by&&state.users.find(u=>u.id===mark.by);
+    return '<article class="pay-line" data-row="'+esc(r.key)+'"><div><strong>'+who+'</strong><small>'+category+
+      (r.item?.label?' · '+esc(r.item.label):'')+'</small>'+(r.kind==='case'?latestAgreement(state,r.user,archive):'')+
+      '</div><strong>'+money(r.amount)+'</strong><div>'+esc(reason)+
+      (r.warning?'<p role="alert">Данные изменились. Сверьте платёжку заново.</p>':'')+
+      (by?'<small>'+esc(by.name)+' · '+date(mark.at)+'</small>':'')+'</div><div>'+action(r)+'</div></article>';
+  }
+  const section=(k,title,list,collapsed=false)=>'<details data-group="'+k+'" '+(collapsed?'':'open')+'><summary>'+title+
+    ' · '+list.length+'<strong>'+money(sum(list))+'</strong></summary>'+
+    (k==='prepared'&&list.length?details('Отметить все сформированные платёжки оплаченными',confirmation(null)):'')+
+    (list.length?list.map(line).join(''):'<p class="muted">Нет выплат на этом этапе</p>')+'</details>';
+  return '<section class="pay-board" data-period="'+period+'"><div class="pay-metrics">'+metrics.map(([k,label,list])=>
+    '<button type="button" data-filter="'+k+'" aria-pressed="'+(k==='all')+'"><h2>'+label+'</h2><strong>'+money(sum(list))+'</strong><small>'+'Позиций · '+list.length+'</small></button>').join('')+
+    '</div><p class="muted">Выплаты подрядчикам, комиссии и гости. Отмечайте оплату только после перевода в банке. Возвраты и налоги — отдельно ниже.</p>'+
+    section('ready','Подготовить платёжки',ready)+section('prepared','Платёжки сформированы',prepared)+
+    section('waiting','Ожидаем документы',waiting)+section('paid','Оплачено',paid,true)+'</section>';
+}
 function adminHome(state,query,showPlan=false,viewer) {
   const showLatest=viewer?.role==='admin'&&!viewer.testRun;
   const archive=showLatest?contractArchive():null;
@@ -1582,17 +1639,23 @@ function adminHome(state,query,showPlan=false,viewer) {
         getlink(date(report.period)+' — '+date(weekEnd(report.period)),'?tab=ads-week&period='+report.period)).join('<br>'))
   ];
   const paidCommissions=commissions.filter(row=>row.paid>0&&!row.remaining);
+  const board=showLatest&&!state.testRun;
   return '<h1>План выплат</h1>'+html+
+    (board?'<script defer src="/smz/payment-copy.js?v=stages1"></script><div id="pay-feedback" role="status" aria-live="polite"></div><div id="pay-content">'+payoutBoard(state,period,commissions,archive)+
+      '<details class="pay-extra"><summary>Общий бюджет с возвратами и подробные расчёты</summary>':'')+
     '<div class="stats"><section class="card stat"><h2>Осталось оплатить</h2><strong>'+money(remaining+reimbursements.remaining+adRemaining+expertTotal-expertPaid-expertPending)+'</strong></section>'+
     '<section class="card stat"><h2>Оплачено</h2><strong>'+money(paid+reimbursements.paid+adPaid+expertPaid)+'</strong></section></div>'+
     (state.testRun?'':'<p><a class="button" href="/smz/test/">Тестовый прогон выплаты</a></p>'+monthSetting)+state.users.filter(person=>person.active).map(person=>contractWarnings(person,true)).join('')+
     '<section class="card stat action"><h2>План выплат за '+esc(period)+'</h2><strong class="plan-amount">'+money(planned+reimbursements.remaining+reimbursements.paid+adTotal+expertTotal)+'</strong>'+
     '<p>Самозанятые '+money(planned)+' · Комиссии таргетологов '+money(adTotal)+' · Гости-эксперты '+money(expertTotal)+(expertPending?' (из них до подписания '+money(expertPending)+')':'')+' · Возврат личных расходов '+money(reimbursements.remaining+reimbursements.paid)+'</p></section>'+
     contractors+
-    (state.testRun?'':expertPayoutPanel(state,expertRequests,period,viewer,query))+
+
     block('Таргет', '<p class="muted">В план входит только комиссия. Пока месячного отчёта нет, комиссия считается по недельным отчётам с началом в этом месяце.</p>'+commissionTable(commissions.filter(row=>row.remaining||!row.paid).map(commissionRow),'Нет комиссий к оплате.'))+
     (paidRows.length?details('Оплачено · '+paidRows.length,contractorTable(paidRows,'')):'')+
     (paidCommissions.length?details('Оплаченные комиссии · '+paidCommissions.length,commissionTable(paidCommissions.map(commissionRow),'')):'')+
+    (board?'</details>':'')+
+    (state.testRun?'':expertPayoutPanel(state,expertRequests,period,viewer,query))+
+    (board?'</div>':'')+
     block('Возврат личных расходов',expenses.length?reimburseMonthAction(expenses,'plan',period)+[...new Set(expenses.map(entry=>entry.owner))].map(owner=>{
       const entries=expenses.filter(entry=>entry.owner===owner).sort((a,b)=>b.date.localeCompare(a.date));
       const name=state.users.find(person=>person.id===owner)?.name||'Получатель не указан';

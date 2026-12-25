@@ -82,7 +82,9 @@ export function canRecalculatePayment(state,item) {
   return ['draft','revision'].includes(item.status)||item.status==='signature'&&Boolean(item.contractorFirst&&item.document);
 }
 export function canRestartPayment(state,item) {
-  return Boolean(item&&!item.paid&&!item.paymentRef&&['review','documents','signature','payment'].includes(item.status)&&
+  const currentMark=item&&state.planMarks?.[item.period]?.['case-'+item.id];
+  return Boolean(item&&!item.paid&&!item.paymentRef&&(['review','documents','signature','payment'].includes(item.status)||
+    item.status==='prepared'&&currentMark?.basis)&&
     !state.files.some(file=>file.item===item.id&&['payment','receipt'].includes(file.type)));
 }
 export function canReissuePaidPaymentDocuments(state,item) {

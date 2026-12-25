@@ -10,7 +10,7 @@ import {crc32,inflateRawSync} from 'node:zlib';
 import {db,read,change,stamp,code,digest,hash,verify,month,stages,makeCase,advance,event,alert,reminders,awaitingSignature,withTestDatabase,resetTestState} from './store.mjs';
 import {workFingerprint,payBreakdown,paymentTransitionCandidate,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments} from './store.mjs';
 import {adCommission,validReportWeek,trafficCommissionPlan} from './store.mjs';
-import {paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
+import {payoutRows,batchKey,paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
 import {render,renderExpertPayout,renderExpertDocuments,renderTestRun} from './view.mjs';
 import {sync,queueEnabled} from './yougile.mjs';
 import {gcDownload,requestGcExport,gcConfigured} from './getcourse.mjs';
@@ -727,7 +727,93 @@ function clausesForTerm(type,date,ends){
   return clauses;
 }
 
+const monthRows=(state,period)=>payoutRows(state,period,trafficCommissionPlan(state,period));
+function recordPlan(state,user,period,r,action){
+  const at=stamp();
+  const marks=((state.planMarks??={})[period]??={});
+  marks[r.key]={at,by:user.id,basis:action==='prepare'?r.fingerprint:null,warning:action==='reset'};
+  (state.audit??=[]).push({at,by:user.id,action:'plan-'+action,period,target:r.key,amount:r.amount});
+  if(r.item&&queueEnabled&&!user.testRun)r.item.sync={...r.item.sync,pending:true,next:0,generation:(r.item.sync?.generation||0)+1};
+}
+function undoPlan(state,user,period,r,reason){
+  if(r.item&&r.item.status==='prepared'&&!r.item.paid){
+    if(r.item.paymentRef)(r.item.paymentRefHistory??=[]).push({at:stamp(),by:user.id,reference:r.item.paymentRef});
+    delete r.item.paymentRef;
+    advance(r.item,'payment',user,reason==='reset'?'Данные изменились. Проверьте платёжку заново':'Подготовка платёжки отменена');
+  }
+  if(r.entry&&!r.entry.submission.paid){
+    const s=r.entry.submission;
+    if(s.prepared)(s.preparedHistory??=[]).push(s.prepared);
+    delete s.prepared;
+  }
+  recordPlan(state,user,period,r,reason);
+}
+function planAction(state,user,data,upload){
+  const period=data.get('period'),op=data.get('op');
+  need(user.role==='admin'&&canFinance(user)&&!user.testRun&&!state.testRun,'Действие доступно администратору');
+  need(/^\d{4}-(0[1-9]|1[0-2])$/.test(period)&&period<=month(),'Проверьте месяц выплаты');
+  const rows=monthRows(state,period);
+  const bulk=op==='bulk',pay=op==='pay'||bulk;
+  const targets=bulk?rows.filter(r=>r.stage==='prepared'):rows.filter(r=>r.key===data.get('target'));
+  need(targets.length&&(bulk?batchKey(targets):targets[0].version)===data.get('version'),
+    'Список или сумма изменились. Обновите план и проверьте выплаты заново');
+  const date=data.get('date');
+  if(pay)need(data.get('confirmed')==='on'&&clean(date)&&date<=moscowToday(),'Подтвердите перевод и укажите фактическую дату не позднее сегодняшней');
+  for(const r of targets){
+    need(op==='prepare'?r.stage==='ready':(op==='undo'||pay)&&r.stage==='prepared','Проверьте текущий этап');
+    if(op==='undo'){undoPlan(state,user,period,r,'undo');continue}
+    const invoke=(action,fields,file)=>handleCore(state,user,new URLSearchParams({action,period,...fields}),action,file);
+    if(r.kind==='case'){
+      need(!r.item.paid&&r.item.reports.at(-1)?.amount===r.amount,'Сверьте сумму заявки');
+      invoke(pay?'paid':'prepared',{case:r.id,caseVersion:String(r.item.version),date:date||'',reference:r.item.paymentRef||''});
+    }else if(r.kind==='ad'){
+      if(pay){
+        invoke('ad-paid',{owner:r.owner,version:r.row.version});
+        const payment=r.row.report?.paid||state.adCommissionPayments.at(-1);
+        payment.date=date;
+      }
+    }else{
+      const k=bulk?r.key:'';
+      if(pay)invoke('expert-paid',{expert:r.id,paymentDate:date,paymentNumber:data.get('number'+k)||'',bothSigned:data.get('signed'+k)||''},
+        bulk?upload?.get(r.key):upload);
+      else invoke('expert-prepare',{expert:r.id,purpose:data.get('purpose')||''});
+    }
+    recordPlan(state,user,period,r,pay?'paid':'prepare');
+  }
+  return {location:'?tab=plan&period='+period};
+}
+
+// Older forms share the same transitions. Invalidate the affected instruction
+// on edits, while retaining historical payments and receipt status.
 function handle(state,user,data,action,upload,verifiedCare=false) {
+  if(action==='plan-stage')return planAction(state,user,data,upload);
+  const tracked=new Set(Object.entries(state.planMarks||{}).filter(([,marks])=>Object.values(marks).some(m=>m.basis)).map(([p])=>p));
+  const result=handleCore(state,user,data,action,upload,verifiedCare);
+  if(action==='prepared'||action==='expert-prepare'){
+    const period=action==='prepared'?findCase(state,text(data,'case'))?.period:
+      state.expertPayouts?.find(e=>e.id===text(data,'expert'))?.submission?.period;
+    if(period){
+      const key=action==='prepared'?'case-'+text(data,'case'):'expert-'+text(data,'expert');
+      const row=monthRows(state,period).find(r=>r.key===key);
+      if(row)recordPlan(state,user,period,row,'prepare');
+    }
+  }
+  for(const period of tracked){
+    const marks=state.planMarks[period];
+    for(const r of monthRows(state,period)){
+      const mark=marks[r.key];
+      if(!mark?.basis)continue;
+      if(r.stage==='paid')delete marks[r.key];
+      else if(mark.basis!==r.fingerprint||r.stage!=='prepared')undoPlan(state,user,period,r,'reset');
+    }
+    const due=new Set(trafficCommissionPlan(state,period).filter(row=>row.remaining).map(row=>'ad-'+row.owner));
+    for(const key of Object.keys(marks)){
+      if(marks[key].basis&&key.startsWith('ad-')&&!due.has(key))delete marks[key];
+    }
+  }
+  return result;
+}
+function handleCore(state,user,data,action,upload,verifiedCare=false) {
   const get = (key,max) => text(data,key,max);
   const admin = user.role==='admin';
   const member = state.users.find(entry=>entry.id===get('user'));
@@ -934,6 +1020,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
         requisites:{...requisites,bankInn:contract.bankInn||''},contract:{number:contract.number,date:contract.contractDate,ends:contract.ends,type:contract.type}};
     } else {
       need(submission.prepared&&!submission.paid,'Подготовьте платёжку перед отметкой оплаты');
+      need(submission.prepared.amount==null||submission.prepared.amount===submission.amount,'Сумма изменилась. Отмените подготовку и сверьте платёжку');
       const reference=get('paymentNumber',80), date=get('paymentDate',10);
       need(reference&&clean(date)&&date<=moscowToday(),'Укажите номер и фактическую дату платёжного поручения');
       const same=(state.expertPayouts||[]).some(entry=>entry.submission?.paid?.number===reference&&entry.submission.paid.date===date);
@@ -2281,6 +2368,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const transition=transitions[action];
     need(transition && (user.role===transition[0]||accountant) && item.status===transition[1],'Проверьте текущий этап и права');
     if(['prepared','paid'].includes(action)) {
+      need(!item.paid&&item.owner!==user.id,'Выплата уже отмечена или недоступна для самостоятельного подтверждения');
       need(get('caseVersion')===String(item.version),'Заявка изменилась. Обновите страницу, чтобы оплатить актуальный комплект');
     }
     if(['accept','send'].includes(action)) {
@@ -2351,6 +2439,14 @@ async function payload(req) {
   const bytes=Buffer.concat(chunks);
   if(type.startsWith('multipart/form-data')) {
     const data=await new Response(bytes,{headers:{'content-type':type}}).formData();
+    if(data.get('action')==='plan-stage'&&data.get('op')==='bulk'){
+      const files=new Map();
+      for(const [key,file] of data)if(key.startsWith('proofexpert-')&&typeof file!=='string'&&file.size){
+        need(file.size<=8*1024*1024&&/\.pdf$/i.test(file.name),'Подтверждение должно быть в PDF до 8 МБ');
+        files.set(key.slice(5),{name:'confirmation.pdf',bytes:Buffer.from(await file.arrayBuffer())});
+      }
+      return {data,upload:files};
+    }
     const file=data.get('file');
     let upload=null;
     if(file && typeof file!=='string' && file.size) {
@@ -2682,7 +2778,7 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
     const requestArea=requestedUrl.pathname==='/requests'||requestedUrl.pathname.startsWith('/requests/');
     const csrf=digest('requests-form|'+token);
     const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
-    if(isLaunch||isTranscriber||requestedUrl.pathname==='/finance/documents/') headers['Content-Security-Policy']+="; connect-src 'self'";
+    if(isLaunch||isTranscriber||['/finance/','/finance/documents/','/smz/'].includes(requestedUrl.pathname)) headers['Content-Security-Policy']+="; connect-src 'self'";
     const currentSession=sessionFor(read(),token);
     if(currentSession&&currentSession.expires<Date.now()+364*86400000) {
       change(state=>{const session=sessionFor(state,token);if(session)session.expires=Date.now()+365*86400000;});
@@ -3224,6 +3320,7 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
         if(res.headersSent)return res.destroy();
         return requestsError(error instanceof Rejection?error.message:'Сервис заявок временно недоступен. Повторите отправку из формы с тем же номером.',error instanceof Rejection?400:502);
       }
+      if(error instanceof Rejection&&req.headers['x-plan-action']==='1')return reply(400,error.message,'text/plain; charset=utf-8');
       if(error instanceof Rejection) return page(url.search,error.message,400);
       console.error('Request failed:',error.code || error.name);
       return reply(500,'Ошибка сервиса','text/plain; charset=utf-8');
