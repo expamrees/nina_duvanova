@@ -7,7 +7,7 @@ import {Readable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 
-import {continuation,needsContinuation,paymentContractForCase,workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
+import {activePaymentContract,moscowToday,shiftContractDate,continuation,needsContinuation,paymentContractForCase,workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
 
 test('continuation follows the work period and preserves previous submissions',()=>{
   const old={date:'2023-01-01',ends:'2024-01-20',next:9,archivedAt:'archived'};
@@ -165,7 +165,15 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal(continuation(owner()).mode,'renewal');
     assert.equal((await post(offer('contract-offer'))).status,400);
     assert.equal((await post({...choose,mode:'replacement'})).status,303);
-    assert.equal((await post(offer('contract-offer',{contractDate:previous.ends}))).status,400);
+    const adminPage=await request('/finance/contractors/other/',null,cookie);
+    assert.ok(adminPage.html.includes('Передать на подпись'));
+    assert.doesNotMatch(adminPage.html,/<input [^>]*name="contractDate"[^>]* min=/);
+    for(const invalid of [previous.date,'2024-02-31','']) {
+      assert.equal((await post(offer('contract-offer',{contractDate:invalid}))).status,400);
+    }
+    const sameEnd=await post(offer('contract-offer',{contractDate:previous.ends}));
+    assert.equal(sameEnd.status,303);
+    assert.equal((await post({...base,user:'other',action:'contract-cancel-offer',offer:continuation(owner()).proposal.file})).status,303);
     assert.equal((await post(offer('contract-offer'),other)).status,400);
     const sent=await post(offer('contract-offer'));
     assert.equal(sent.status,303,sent.html.slice(-450));
@@ -217,6 +225,21 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal((await post({...periodChange,start:'2024-02-21'},other)).status,303);
     assert.equal(read().cases.at(-1).paymentTransition.contractDate,later.contractDate);
     assert.equal(read().cases.at(-1).paymentTransition.actNumber.last,0);
+
+    const yesterday=shiftContractDate(moscowToday(),-1);
+    const newDates={previousDate:later.contractDate,previousEnd:later.ends,contractDate:yesterday,
+      ends:shiftContractDate(moscowToday(),365),signedContract:'on'};
+    assert.equal((await post(offer('contract-replace',newDates))).status,303);
+    assert.equal(activePaymentContract(owner()).date,yesterday);
+    assert.equal(paymentContractForCase(owner(),{period:yesterday.slice(0,7)}).date,yesterday);
+    assert.equal(paymentContractForCase(owner(),read().cases.at(-1)).date,later.contractDate);
+    const correction={user:'other',action:'contract-details',previousDate:yesterday,contractDate:'2024-02-10',ends:newDates.ends};
+    assert.equal((await post(correction,other)).status,400);
+    assert.equal((await post(correction)).status,303);
+    assert.equal(activePaymentContract(owner()).date,correction.contractDate);
+    assert.equal(paymentContractForCase(owner(),{period:'2024-02'}).date,correction.contractDate);
+    assert.equal(paymentContractForCase(owner(),{document:{contract:{date:later.contractDate}}}).date,later.contractDate);
+    assert.equal(activePaymentContract(owner()).next,1);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

@@ -86,7 +86,10 @@ export function paymentContracts(user) {
 }
 
 export function activePaymentContract(user) {
-  return paymentContracts(user).find(contract=>!contract.archivedAt&&!contract.testFixture);
+  const eligible=paymentContracts(user).filter(c=>!c.archivedAt&&!c.testFixture);
+  // A replacement may take effect earlier than the record it replaces.
+  const replaced=new Set(eligible.map(c=>c.replaces).filter(Boolean));
+  return eligible.find(c=>!replaced.has(c.date))||eligible[0];
 }
 
 export function paymentContractForCase(user,item) {
@@ -96,6 +99,8 @@ export function paymentContractForCase(user,item) {
   const contracts=paymentContracts(user);
   if(selected) return contracts.find(contract=>contract.date===selected);
   const available=contracts.filter(contract=>!contract.archivedAt);
+  const current=activePaymentContract(user);
+  if(current?.replaces) available.sort((a,b)=>Number(b===current)-Number(a===current));
   const actual=item?.workPeriod||item?.paymentTransition?.period;
   if(actual?.start&&actual?.end) {
     const covering=available.find(contract=>periodWithinContract(contract,actual.start,actual.end));
@@ -103,6 +108,8 @@ export function paymentContractForCase(user,item) {
   }
   const period=item?.period;
   const matching=period?available.filter(c=>c.ends&&overlapsPaymentMonth(period,c.date,c.ends)):[];
+  if(matching.length>1&&current?.replaces&&matching.includes(current)&&
+    matching.some(c=>c.date===current.replaces&&c.ends>=current.date)&&current.date<=moscowToday()) return current;
   if(matching.length>1) return matching.find(c=>periodOptions(period,moscowToday(),c).length)||matching[0];
   return matching[0]||available[0];
 }
@@ -303,7 +310,6 @@ export function expiryMessage(contract,today=moscowToday()) {
 
 export const shiftContractDate=(date,days)=>new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 export const contractTypes={services:'Договор возмездного оказания услуг',author:'Договор авторского заказа'};
-export const newContractWindow=end=>({min:shiftContractDate(end,1),recommended:shiftContractDate(end,7)});
 
 export const continuationLabels={
   active:'Договор действует',soon:'Скоро истекает',replacement:'Необходим новый договор',
