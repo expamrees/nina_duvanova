@@ -176,3 +176,145 @@ export function reminders() {
     }
   });
 }
+
+// Separate storage. Never include these bytes in the operational state or test sessions.
+let archiveConnection;
+export function originalsDb(){
+  if(databases.getStore())throw Error('Архив закрыт в тестовом режиме');
+  if(!archiveConnection){
+    const connection=new DatabaseSync(resolve(directory,'originals.sqlite'));
+    connection.exec("PRAGMA busy_timeout=10000;\nCREATE TABLE IF NOT EXISTS originals (hash TEXT PRIMARY KEY,bytes BLOB NOT NULL);\nCREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, hash TEXT NOT NULL REFERENCES originals(hash), batch TEXT NOT NULL, meta TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0);\nCREATE INDEX IF NOT EXISTS by_batch ON entries(batch);\nCREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);\nCREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, active INTEGER NOT NULL);");
+    connection.exec("INSERT OR IGNORE INTO batches VALUES('portal',1),('manual',1)");
+    archiveConnection=connection;
+  }
+  return archiveConnection;
+}
+export const originalHash=b=>createHash('sha256').update(b).digest('hex');
+export const docKinds={contract:'Договор',renewal:'Соглашение',pair:'Заказ и акт',order:'Заказ',act:'Акт',payment:'Платёжка',receipt:'Чек',calculation:'Расчёт',other:'Прочее'};
+export function archiveEvent(actor,action,detail){
+  originalsDb().prepare('INSERT INTO activity(at,actor,action,detail) VALUES(?,?,?,?)').run(stamp(),actor,action,JSON.stringify(detail));
+}
+export function archiveEntries(){
+  return originalsDb().prepare('SELECT e.*,length(o.bytes) AS actual FROM entries e JOIN batches b ON e.batch=b.id LEFT JOIN originals o ON e.hash=o.hash WHERE b.active=1').all()
+    .map(r=>({...JSON.parse(r.meta),id:r.id,batch:r.batch,hash:r.hash,revision:r.revision,actual:r.actual}));
+}
+export function storeOriginal(entry,bytes,batch,id){
+  const archive=originalsDb(),hash=originalHash(bytes);
+  archive.prepare('INSERT OR IGNORE INTO originals VALUES(?,?)').run(hash,bytes);
+  archive.prepare('INSERT INTO entries(id,hash,batch,meta) VALUES(?,?,?,?)').run(id,hash,batch,JSON.stringify({...entry,size:bytes.length}));
+}
+export function archiveIndex(state){
+  const entries=archiveEntries(),byId=new Map(entries.map(f=>[f.id,f]));
+  const cases=new Map(state.cases.filter(c=>!c.testRun).map(c=>[c.id,c]));
+  const people=state.users.filter(u=>u.role==='staff'&&!u.guest&&!u.testRun);
+  const owners=new Set(people.map(u=>u.id));
+  const live=new Set();
+  const related=new Map();
+  for(const h of db.prepare('SELECT owner,body FROM contractor_history WHERE owner IS NOT NULL').all()){
+    for(const row of JSON.parse(h.body).rows){
+      if(row.status==='excluded')continue;
+      const key=h.owner+'|'+row.source;
+      if(!related.has(key))related.set(key,[]);
+      related.get(key).push(row.kind);
+    }
+  }
+  for(const f of state.files){
+    if(!owners.has(f.owner)||!['contract','contract-renewal-signed','signed','act','receipt','payment','calculation','generated-act'].includes(f.type))continue;
+    const c=cases.get(f.item);
+    if(f.item&&(!c||c.owner!==f.owner||c.status==='cancelled'))continue;
+    const id='live-'+f.id;
+    live.add(id);
+    const kind=['signed','act','generated-act'].includes(f.type)?'pair':f.type==='contract-renewal-signed'?'renewal':f.type;
+    const meta={name:f.name,type:f.type,owner:f.owner,contract:f.contractDate||'',item:f.item||'',kind,period:c?.period||'',at:f.at};
+    let row=byId.get(id);
+    if(!row){
+      const bytes=db.prepare('SELECT bytes FROM files WHERE id=?').get(f.id)?.bytes;
+      if(bytes?.length)storeOriginal(meta,bytes,'portal',id);
+      row={...meta,id,batch:'portal',hash:bytes?.length?originalHash(bytes):'',revision:0,actual:bytes?.length||0,size:bytes?.length||0};
+      entries.push(row);
+    }
+    if(!row.revision)Object.assign(row,meta,{verified:!!f.signatureVerified&&f.type==='contract'});
+  }
+  for(const f of entries){
+    if(f.batch==='drive-20261225'){
+      f.roles=related.get(f.owner+'|'+f.source)||[];
+      if(!f.revision&&f.owner&&!f.roles.length){f.candidate=f.owner;f.owner=''}
+    }
+    if(f.batch==='portal'&&f.item&&!f.revision){
+      const doc=cases.get(f.item)?.document;
+      f.contract=f.contract||doc?.contract?.date;
+      f.number=doc?.number;
+    }
+    if(!f.revision&&f.path&&f.kind==='other'&&/(?:плат[её]жное поручение|пп\s+\d)/i.test(f.name))f.kind='payment';
+    if(!f.revision&&!f.contract&&f.kind==='contract'){
+      const m=f.name.match(/(\d\d)\.(\d\d)\.(20\d\d)/);
+      if(m)f.hintDate=m[3]+'-'+m[2]+'-'+m[1];
+    }
+    f.old=f.batch==='portal'&&!live.has(f.id);
+    f.broken=!f.actual||f.actual!==f.size;
+    f.draft=f.type==='generated-act';
+    f.pending=!f.excluded&&!f.old&&!f.draft&&(f.broken||!f.verified||!f.owner);
+  }
+  const rows=[];
+  for(const c of cases.values()){
+    if(!owners.has(c.owner)||c.status==='cancelled'||!(c.document||c.documentDraft||c.paid||c.reports?.length||c.work?.length||c.paymentTransition))continue;
+    const u=people.find(p=>p.id===c.owner),d=c.document||c.documentDraft?.document||{};
+    const cd=d.contract?.date||c.workContractDate||c.paymentTransition?.contractDate;
+    const k=u.contracts?.find(k=>k.date===cd);
+    rows.push({id:c.id,owner:u.id,name:u.name,period:c.period,label:c.label,status:c.status,contract:cd,type:k?.type,ends:k?.ends,
+      renewal:!!k?.renewals?.some(r=>!d.end||r.previousEnds<d.end),number:d.number,orderDate:d.orderDate,actDate:d.actDate,
+      start:d.start,end:d.end,total:d.total??c.reports?.at(-1)?.amount,paid:c.paid,generated:!!c.document,first:!!c.contractorFirst});
+  }
+  return {people,entries,rows:reviewOriginals(rows,entries)};
+}
+export function reviewOriginals(rows,entries){
+  return rows.map(c=>{
+    const docs=entries.filter(f=>!f.excluded&&!f.old&&!f.draft&&f.owner===c.owner&&
+      (['contract','renewal'].includes(f.kind)?!!c.contract&&f.contract===c.contract:f.item===c.id));
+    const checks={},issues=[];
+    for(const kind of ['contract','renewal','order','act','payment','receipt']){
+      const files=docs.filter(f=>f.kind===kind||f.kind==='pair'&&['order','act'].includes(kind));
+      const usable=files.filter(f=>!f.broken);
+      const required=kind==='renewal'?c.renewal:kind==='receipt'?c.type!=='ip':true;
+      const later=['payment','receipt'].includes(kind)?!c.paid:['order','act'].includes(kind)&&!c.generated&&!c.paid&&['draft','revision','signature'].includes(c.status);
+      const signed=usable.some(f=>f.verified);
+      let status=!required?'na':signed?'ok':files.length?'check':later?'wait':'missing';
+      let reason='';
+      if(required&&kind==='receipt'&&!c.type){status='check';reason='уточнить статус НПД'}
+      if(required&&kind==='contract'&&(!c.contract||!c.ends||c.start<c.contract||c.end>c.ends)){status='check';reason='сверить срок договора и период работ'}
+      if(required&&kind==='act'&&c.actDate&&c.end>c.actDate){status='check';reason='акт раньше окончания работ'}
+      if(status==='check'&&!reason)reason=!usable.length?'файл повреждён':kind==='payment'||kind==='receipt'?'сверить сумму и дату':
+        usable.some(f=>f.type==='signed'||f.signature==='executor')&&!usable.some(f=>f.type==='act')?'проверить подпись заказчика':'проверить обе подписи';
+      if(status==='missing')reason='нет привязанного файла';
+      if(reason)issues.push(docKinds[kind]+' — '+reason);
+      checks[kind]={status,reason,files};
+    }
+    if(c.start&&c.end&&c.start>c.end)issues.push('Проверьте начало и окончание работ');
+    if(c.generated&&(!c.number||!c.actDate||!c.start||!c.end))issues.push('Не все реквизиты комплекта указаны');
+    if(c.paid&&c.total!=null&&c.paid.amount!=null&&c.paid.amount!==c.total)issues.push('Сумма выплаты отличается от акта');
+    if(c.paid&&!c.generated)issues.push('Сверить основание выплаты и реквизиты акта');
+    const statuses=Object.values(checks).map(x=>x.status);
+    const result=statuses.includes('missing')?'missing':issues.length?'check':statuses.includes('wait')?'wait':'ok';
+    return {...c,checks,issues,result,docs};
+  });
+}
+
+export const docStatus={ok:'Проверено',missing:'Отсутствует',check:'На сверке',wait:'Ожидается',na:'Не требуется'};
+export function selectOriginals(index,q){
+  const who=q.get('who'),month=q.get('period'),kind=q.get('kind'),needle=(q.get('search')||'').trim().toLowerCase();
+  const status=q.get('result'),paid=q.get('basis')==='paid';
+  const matches=(...parts)=>parts.join(' ').toLowerCase().includes(needle);
+  const rows=index.rows.filter(c=>(!who||c.owner===who)&&(!month||(paid?c.paid?.date?.slice(0,7):c.period)===month)&&
+    (!q.get('agreement')||c.type===q.get('agreement'))&&(!q.get('pay')||(c.paid?'yes':'no')===q.get('pay'))&&
+    (!kind||['check','missing'].includes(c.checks[kind]?.status))&&
+    (!status||(status==='gap'?c.paid&&c.issues.length:status===c.result))&&matches(c.name,c.number,c.contract,c.period,c.label))
+    .sort((a,b)=>Number(!!b.paid&&!!b.issues.length)-Number(!!a.paid&&!!a.issues.length)||
+      ['missing','check','wait','ok'].indexOf(a.result)-['missing','check','wait','ok'].indexOf(b.result)||a.name.localeCompare(b.name,'ru'));
+  const directory=q.get('vault')==='people'||q.get('vault')==='review';
+  const wanted=new Set(rows.flatMap(r=>r.docs.map(d=>d.id)));
+  const files=index.entries.filter(f=>directory?
+    (!who||f.owner===who||!f.owner&&f.candidate===who)&&(!kind||f.kind===kind||f.roles?.includes(kind)||f.kind==='pair'&&['act','order'].includes(kind))&&(!month||f.period===month)&&
+    (q.get('vault')!=='review'||f.pending)&&(!q.get('source')||q.get('source')===f.batch)&&
+    matches(f.name,f.folder,f.history,f.contract,f.number,index.people.find(p=>p.id===f.owner)?.name):wanted.has(f.id));
+  return {rows,files};
+}

@@ -132,6 +132,54 @@ test('contractor and administrator access through payment routes',async()=>{
       assert.equal(JSON.parse(archiveDb.prepare('SELECT body FROM contractor_history').get().body).rows[0].status,'confirmed');
       assert.equal(snapshot(),before);
     }
+    {
+      const archivePath='/finance/documents/';
+      const {originalsDb}=await import('./store.mjs');
+      const snapshot=JSON.stringify(read().cases);
+      const screen=await request(archivePath,null,cookie);
+      assert.equal(screen.status,200,screen.html.slice(-300));
+      assert.ok(screen.html.includes('Комплектность за месяц'),screen.html.slice(-500));
+      const uploadOriginal=()=>{
+        const form=new FormData();
+        for(const [key,val] of Object.entries({action:'vault-upload',owner:'worker',decision:'review',reason:'test',kind:'contract',contract:'2024-01-01'}))form.set(key,val);
+        form.set('file',new Blob(['%PDF-1.6 test %%EOF']),'demo.pdf');
+        return form;
+      };
+      for(const token of [staff,other,accounting]){
+        assert.notEqual((await request(archivePath,uploadOriginal(),token)).status,303);
+        for(const url of ['/smz/original?id=test','/smz/originals.xlsx','/smz/originals.zip'])
+          assert.equal((await request(url,null,token)).status,403);
+      }
+      const result=await request(archivePath,uploadOriginal(),cookie);
+      assert.equal(result.status,303,result.html.slice(-400));
+      const file=new URL(result.headers.Location,origin).searchParams.get('file');
+      assert.ok(file);
+      assert.ok((await request(result.headers.Location,null,cookie)).html.includes('demo.pdf'));
+      assert.equal((await request('/smz/original?id='+file,null,cookie)).html,'%PDF-1.6 test %%EOF');
+      assert.equal((await request('/smz/original?id='+file,null,staff)).status,403);
+      assert.equal((await request(archivePath,uploadOriginal(),cookie)).status,400);
+      const fields={action:'vault-review',owner:'worker',entry:file,revision:'0',kind:'contract',contract:'2024-01-01',decision:'verified',reason:'verified'};
+      assert.equal((await request(archivePath,fields,cookie)).status,303);
+      assert.equal((await request(archivePath,fields,cookie)).status,400);
+      for(const path of ['/smz/originals.xlsx','/smz/originals.zip?vault=people']){
+        const r=await request(path,null,cookie);assert.equal(r.status,200,r.html.slice(-300));
+        assert.equal(r.bytes.subarray(0,2).toString(),'PK');
+      }
+      assert.equal(JSON.stringify(read().cases),snapshot);
+      const sample=Buffer.from('UEsDBBQAAAAIAO51mV3y8EunFQAAABMAAAARAAAAZm9sZGVyL3NhbXBsZS5wZGZTDXBx0zXUM1MoSS0uUVBVdfV3AwBQSwECFAAUAAAACADudZld8vBLpxUAAAATAAAAEQAAAAAAAAAAAAAAgAEAAAAAZm9sZGVyL3NhbXBsZS5wZGZQSwUGAAAAAAEAAQA/AAAARAAAAAAA','base64');
+      const batch=async(confirmHash='')=>{
+        const data=new FormData();
+        data.set('action','vault-batch');data.set('confirmHash',confirmHash);
+        data.set('file',new Blob([sample]),'docs.zip');
+        return JSON.parse((await request('/smz/?tab=files',data,cookie)).html);
+      };
+      const checked=await batch();
+      assert.equal(checked.preview.length,1);
+      assert.equal((await batch('wrong')).added,undefined);
+      assert.equal((await batch(checked.hash)).added,1);
+      assert.equal((await batch(checked.hash)).added,0);
+      originalsDb().close();
+    }
     const link='https://example.test/private-work';
     const start=await request('/smz/',{action:'start-payment-breakdown',period:'2025-01',total:'5000',workLinks:link},staff);
     assert.equal(start.status,303,start.html.slice(-450));

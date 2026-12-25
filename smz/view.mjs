@@ -1,3 +1,4 @@
+import {archiveIndex,docKinds,docStatus,selectOriginals,originalsDb} from './store.mjs';
 import {replacementTimeline,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {db,digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
@@ -696,7 +697,7 @@ function contractorArchive(state,member,key,query){
       details('Проверить запись',form(target,'archive-review',editing+
       select('Решение','decision',[['review','Оставить на сверке'],['confirmed','Подтвердить с указанными данными'],['excluded','Исключить из итогов']],'review')+
       input('Основание решения','reason','text','','required maxlength="400"'),'Сохранить в истории',identity+hidden('row',r.id)))+
-      '<small>Архив · запись '+esc(r.source)+'</small>');
+      '<small>Архив · запись '+esc(r.source)+' · <a href="/finance/documents/?vault=people&amp;who='+encodeURIComponent(member.id)+'&amp;file=drive-20261225-'+encodeURIComponent(r.source)+'">К оригиналу</a></small>');
   }
   const years=[...new Set(acts.map(r=>dateOf(r).slice(0,4)))].sort();
   const agreements=[...new Set(archive.rows.map(r=>r.kind==='contract'?source(r).date:source(r).contract).filter(Boolean))].sort();
@@ -743,7 +744,7 @@ function memberPage(state,query,admin) {
   const groups=contractorGroups(member);
   let html='<p>'+getlink(fromTarget?'← Трафик':'← Самозанятые',fromTarget?'?tab=ads':'?tab=contractors')+'</p><h1>'+(fromTarget?'Подрядчики по трафику':'Самозанятые')+'</h1>'+
     block(member?'Профиль · '+member.name:fromTarget?'Добавить подрядчика':'Добавить самозанятого',form(q,'member',body,member?'Сохранить':'Добавить',key));
-  if(member?.role==='staff'&&admin.role==='admin'&&!admin.testRun&&!fromTarget) html+=contractorArchive(state,member,key,query);
+  if(member?.role==='staff'&&admin.role==='admin'&&!admin.testRun&&!fromTarget) html+='<p><a class="button" href="/finance/documents/?vault=people&amp;who='+encodeURIComponent(member.id)+'">Оригиналы и загрузка документов</a></p>'+contractorArchive(state,member,key,query);
   if(member?.role==='staff'&&!admin.testRun) {
     html+=block('Группы подрядчика',form(q,'contractor-groups',Object.entries(contractorCatalogs).map(([id,profile])=>
       '<label><input type="checkbox" name="contractorGroup" value="'+id+'"'+(groups.includes(id)?' checked':'')+'> '+esc(profile.label)+'</label>'
@@ -1908,7 +1909,7 @@ export function render(state,user,query,message,preview=false,trafficDraft,servi
     else if(tab==='expenses'&&admin) html=expensesPage(state,user,query);
     else if(tab==='people'&&admin) html=memberPage(state,query,user);
     else if(tab==='alerts'&&(admin||staff)) html=admin?adminStatuses(state,user,query):alertsPage(state,user);
-    else if(tab==='files'&&admin) html=adminDocumentsPage(state,query);
+    else if(tab==='files'&&admin) html=preview||user.testRun?'<p>Архив закрыт в режиме просмотра.</p>':originalsPage(state,query);
     else if(tab==='files'&&staff) {
       const period=query.get('period'), type=query.get('type'), person=query.get('person');
       const show=state.files.filter(file=>file.type!=='template'&&file.owner===user.id&&file.type!=='payment'&&(!period||state.cases.find(item=>item.id===file.item)?.period===period)&&(!person||file.owner===person)&&(!type||file.type===type));
@@ -1930,6 +1931,100 @@ export function render(state,user,query,message,preview=false,trafficDraft,servi
     (user&&!user.testRun?'<div class="panel-layout"><aside class="panel-sidebar" aria-label="Сервисы">'+services(user).map(([label,path])=>'<a href="'+path+'"'+(servicePage?.path===path?' aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</aside>':'')+
     '<main>'+navigation+(message?'<p class="notice" role="status">'+esc(message)+'</p>':'')+html+'</main>'+(user&&!user.testRun?'</div>':'')+
     (servicePage?.script?'<script defer src="'+esc(servicePage.script)+'"></script>':'')+
-    (html.includes('data-contract-boundary')||html.includes('data-service-components')||html.includes('data-payment-pricing')||html.includes('data-work-period')||
+    (html.includes('data-vault-batch')||html.includes('data-contract-boundary')||html.includes('data-service-components')||html.includes('data-payment-pricing')||html.includes('data-work-period')||
       html.includes('data-payout-document-dates')?'<script defer src="/smz/service-components.js"></script>':'')+'</body></html>';
+}
+
+function originalsPage(state,q){
+  const mode=q.get('vault')||(q.has('typesSelected')||q.has('type')?'signed':'month');
+  const directory=['people','review'].includes(mode);
+  const period=q.has('period')?q.get('period'):directory?'':defaultPayoutMonth(state);
+  const who=q.get('who')||'';
+  const url=values=>documentsRoute+'?'+new URLSearchParams(values);
+  const link=(title,fields)=>'<a href="'+esc(url(fields))+'">'+esc(title)+'</a>';
+  const nav='<nav class="row">'+[['month','Комплектность за месяц'],['people','Архив по людям'],['review','На сверке'],['signed','Выгрузка подписанных']].map(([key,title])=>
+    mode===key?'<strong>'+title+'</strong>':link(title,{vault:key,...(who?{who}:{}),...(!['people','review'].includes(key)&&period?{period}:{})})).join(' · ')+'</nav>';
+  if(mode==='signed')return nav+adminDocumentsPage(state,q);
+  let index;
+  try{index=archiveIndex(state)}catch{return nav+block('Хранилище недоступно','Проверьте доступ к архиву. Выгрузка подписанных документов по-прежнему доступна.')}
+  const people=index.people.map(u=>[u.id,u.name]).sort((a,b)=>a[1].localeCompare(b[1],'ru'));
+  const params=new URLSearchParams(q);params.delete('tab');params.set('period',period);
+  const {rows,files}=selectOriginals(index,params);
+  const person=id=>people.find(p=>p[0]===id)?.[1];
+  const choice=(label,name,options,all='Все')=>select(label,name,[['',all],...options],q.get(name)||'');
+  const kinds=Object.entries(docKinds);
+  const filters='<form method="get" action="'+documentsRoute+'" class="document-filters">'+hidden('vault',mode)+'<div class="grid">'+
+    choice('Исполнитель','who',people)+input('Месяц','period','month',period)+input('Поиск по имени, номеру или дате','search','search',q.get('search')||'')+
+    (directory?choice('Тип файла','kind',kinds)+choice('Источник','source',[['portal','Портал'],['manual','Загрузка'],['drive-20261225','Исходный архив']]):
+    choice('Как учитывать месяц','basis',[['paid','По дате оплаты']],'По периоду работ')+
+    choice('Тип договора','agreement',Object.entries(contractTypes))+choice('Оплата','pay',[['yes','Оплачено'],['no','Не оплачено']])+
+    choice('Что проверить','kind',kinds.filter(([k])=>['contract','renewal','order','act','payment','receipt'].includes(k)))+
+    choice('Состояние','result',[['gap','Оплачено с пробелами'],...Object.entries(docStatus).slice(0,4)]))+
+    '</div>'+button('Применить')+' '+link('Сбросить',{vault:mode})+'</form>';
+  const badge=(s,title)=>'<span class="vault-status vs-'+s+'">'+esc(title||docStatus[s])+'</span>';
+  const download=f=>f.broken?badge('missing','Файл повреждён или недоступен'):
+    getlink('Скачать','original?id='+encodeURIComponent(f.id))+' · '+getlink('Открыть','original?open=1&id='+encodeURIComponent(f.id));
+  const fileLabel=f=>esc(f.name)+' · '+download(f)+' · '+link('Карточка файла',{vault:'people',file:f.id,who:f.owner||''});
+  const header='<h1>Документы</h1>'+nav;
+  const pick=index.entries.find(f=>f.id===q.get('file'));
+  if(pick||q.has('add')){
+    const owner=pick?.owner||who||pick?.candidate||'';
+    const item=pick?.item||q.get('add')||'';
+    const payout=index.rows.find(c=>c.id===item);
+    const kind=pick?.kind||q.get('kind')||'other';
+    const history=pick?originalsDb().prepare('SELECT at,detail FROM activity WHERE action IN (\'upload\',\'review\') AND json_extract(detail,\'$.id\')=? ORDER BY id DESC').all(pick.id):[];
+    const related=pick?index.entries.filter(f=>f.id!==pick.id&&(f.hash===pick.hash||pick.item&&f.item===pick.item&&f.kind===pick.kind)):[];
+    const context=pick?'<p>'+esc(pick.path||pick.name)+'</p><p>'+download(pick)+'</p><p>'+esc(pick.batch)+' · '+esc(pick.format||'')+' · '+esc(pick.size)+' байт</p>'+
+      '<details><summary>Контрольная сумма и решения</summary><p class="vault-wrap">'+esc(pick.hash)+'</p>'+related.map(f=>'<p>'+fileLabel(f)+'</p>').join('')+history.map(h=>'<p>'+esc(h.at)+' · '+esc(JSON.parse(h.detail).reason)+'</p>').join('')+'</details>':'';
+    const body=select('Исполнитель','owner',[['','Выберите исполнителя'],...people],owner)+
+      select('Вид документа','kind',kinds,kind)+input('Договор от','contract','date',pick?.contract||pick?.hintDate||payout?.contract||'')+
+      select('Связать с выплатой','paymentId',[['','Без связи'],...index.rows.map(c=>[c.id,c.name+' · '+c.period+' · '+(c.label||'Основная')+' · № '+(c.number||'—')])],item)+
+      input('Месяц работ','workMonth','month',pick?.period||payout?.period||period)+
+      input('Номер документа','number','text',pick?.number||payout?.number||'')+
+      (pick?'':input('Оригинал до 8 МБ','file','file','','required accept=".pdf,.docx,.png,.jpeg,.jpg,.heic"'))+
+      select('Результат сверки','decision',[['review','На сверке'],['executor','Только подпись исполнителя'],['verified','Реквизиты и все необходимые подписи проверены'],['excluded','Исключить из сверки, сохранить оригинал']],'review')+
+      input('Основание решения','reason','text','','required maxlength="400"');
+    return header+block(pick?'Проверить оригинал':'Загрузить оригинал',context+
+      '<p>Для договора укажите дату. Для заказа, акта, чека или платёжки выберите выплату. Привязка не меняет начисления.</p>'+
+      (pick?.old||pick?.draft||pick?.broken?'Эта версия хранится для справки.':form('?tab=files',pick?'vault-review':'vault-upload',body,'Сохранить в архиве',
+      hidden('entry',pick?.id||'')+hidden('revision',String(pick?.revision??0)),!pick)));
+  }
+  const exportLink=(name,path)=>getlink(name,path+'?'+params.toString());
+  const zip=files.some(f=>!f.broken)?exportLink('Скачать ZIP по выборке','originals.zip'):'';
+  const add=link('Загрузить оригинал',{vault:'people',who,add:'',period});
+  if(directory){
+    const groups=new Map();
+    const counts=new Map();
+    for(const f of index.entries)counts.set(f.hash,(counts.get(f.hash)||0)+1);
+    for(const f of files){
+      const name=person(f.owner)||'На привязку · '+(f.folder||f.history||f.name);
+      if(!groups.has(name))groups.set(name,[]);
+      groups.get(name).push(f);
+    }
+    const cards=[...groups].sort(([a],[b])=>a.localeCompare(b,'ru')).map(([name,list])=>{
+      list.sort((a,b)=>String(b.period||b.contract||'').localeCompare(String(a.period||a.contract||'')));
+      const years=new Map();
+      for(const f of list){
+        const year=String(f.period||f.contract||f.hintDate||f.at||'').slice(0,4)||'Дата требует сверки';
+        if(!years.has(year))years.set(year,[]);
+        years.get(year).push(f);
+      }
+      return details(name+' · '+list.length,[...years].map(([year,part])=>'<h3>'+esc(year)+'</h3>'+table(['Месяц / договор','Вид','Оригинал','Проверка'],part.map(f=>[
+        esc(f.period||'—')+'<br>'+historyDate(f.contract||f.hintDate),esc(docKinds[f.kind])+(f.kind!=='contract'&&f.roles?.includes('contract')?' · договор':'')+(f.number?' № '+esc(f.number):'')+(counts.get(f.hash)>1?'<br>Совпадает с другой копией':''),fileLabel(f),
+        f.old||f.excluded||f.draft?badge('na',f.draft?'Проект':'Архивная версия'):f.verified&&!f.broken?badge('ok'):badge('check')]),'',true)).join(''));
+    }).join('');
+    return header+(q.has('file')?'<p class="setup-alert">Это вложение не загружено или недоступно.</p>':'')+filters+'<details><summary>Загрузить ZIP с предварительной проверкой</summary><p>До 8 МБ, не более 80 файлов. Имена в UTF-8. Все документы попадут на сверку.</p><form data-vault-batch method="post" action="/smz/?tab=files" enctype="multipart/form-data"><input type="hidden" name="action" value="vault-batch"><input type="hidden" name="confirmHash"><input type="file" required name="file" accept=".zip"><div role="status"></div><button>Проверить ZIP</button></form></details>'+block('Файлов в выборке · '+files.length,'<p>'+add+' · '+zip+'</p><p>Кандидаты из папок требуют привязки. Оригиналы остаются без изменений.</p>'+cards);
+  }
+  const count=(label,n,result)=>link(label+' · '+n,{...Object.fromEntries(params),result});
+  const stats='<div class="row">'+[count('Выплаты',rows.length,''),count('Собрано',rows.filter(r=>r.result==='ok').length,'ok'),
+    count('Оплачено с пробелами',rows.filter(r=>r.paid&&r.issues.length).length,'gap'),count('На сверке',rows.filter(r=>r.result==='check').length,'check')].join(' · ')+'</div>';
+  const cards=rows.map(c=>block(c.name+' · '+c.period+' · '+(c.label||'Основная выплата'),
+    badge(c.result)+' '+getlink('К выплате','?case='+encodeURIComponent(c.id))+' · '+link('Все оригиналы',{vault:'people',who:c.owner})+
+    '<p>Договор от '+historyDate(c.contract)+' · № '+esc(c.number||'—')+' · работы '+historyDate(c.start)+' — '+historyDate(c.end)+
+    '<br>Акт '+historyDate(c.actDate)+' · '+(c.total!=null?rubles(c.total):'Сумма не указана')+' · '+(c.paid?'Оплачено '+historyDate(c.paid.date)+' · '+rubles(c.paid.amount):'Нет отметки оплаты')+'</p>'+
+    (c.issues.length?'<p class="setup-alert">'+c.issues.map(esc).join('<br>')+'</p>':'')+
+    '<div class="grid">'+Object.entries(c.checks).map(([k,v])=>'<div class="vault-item"><strong>'+esc(docKinds[k])+'</strong> '+badge(v.status)+
+      details('Файлы · '+v.files.length,v.files.map(f=>'<p>'+fileLabel(f)+'</p>').join('')+
+      link('Загрузить',{vault:'people',add:c.id,kind:k,who:c.owner})+' · '+link('Найти в архиве',{vault:'people',who:c.owner,kind:k}))+'</div>').join('')+'</div>')).join('');
+  return header+filters+block('Исполнителей · '+new Set(rows.map(r=>r.owner)).size,stats+'<p>'+exportLink('Сверка в Excel','originals.xlsx')+' · '+zip+' · '+add+'</p>')+(cards||'<p>Нет выплат по этим условиям.</p>');
 }

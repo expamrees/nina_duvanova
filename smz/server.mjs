@@ -1,10 +1,11 @@
+import {archiveIndex,archiveEntries,archiveEvent,docKinds,docStatus,originalHash,originalsDb,selectOriginals,storeOriginal} from './store.mjs';
 import {replacementTimeline,parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {createServer} from 'node:http';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
-import {crc32} from 'node:zlib';
+import {crc32,inflateRawSync} from 'node:zlib';
 import {db,read,change,stamp,code,digest,hash,verify,month,stages,makeCase,advance,event,alert,reminders,awaitingSignature,withTestDatabase,resetTestState} from './store.mjs';
 import {workFingerprint,payBreakdown,paymentTransitionCandidate,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments} from './store.mjs';
 import {adCommission,validReportWeek,trafficCommissionPlan} from './store.mjs';
@@ -59,12 +60,12 @@ class Rejection extends Error {}
 function signedDocumentsZip(files,lookup) {
   const body=[], directory=[];
   let offset=0, directorySize=0;
-  for(const [index,{file,folder}] of files.entries()) {
+  for(const [index,{file,folder,internal}] of files.entries()) {
     const stored=lookup.get(file.id);
     if(!stored) throw new Error('Signed document missing from storage');
     const bytes=Buffer.from(stored.bytes);
     const safeName=value=>String(value).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g,'_').replace(/[ .]+$/,'');
-    const name=Buffer.from(safeName(folder)+'/'+(index+1)+' — '+(safeName(file.name||'')||'Документ'));
+    const name=Buffer.from(internal||safeName(folder)+'/'+(index+1)+' — '+(safeName(file.name||'')||'Документ'));
     const header=Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50);
     header.writeUInt16LE(20,4);
@@ -2264,7 +2265,7 @@ async function payload(req) {
     let upload=null;
     if(file && typeof file!=='string' && file.size) {
       const name=file.name.replace(/[\x00-\x1f\\/]/g,'_').slice(0,180);
-      need(file.size<=8*1024*1024 && /\.(pdf|docx|xlsx|jpg|jpeg|png)$/i.test(name),'Выберите PDF, DOCX, XLSX, JPEG или PNG до 8 МБ');
+      need(file.size<=8*1024*1024 && (/\.(pdf|docx|xlsx|jpg|jpeg|png)$/i.test(name)||data.get('action')==='vault-batch'&&/\.zip$/i.test(name)||data.get('action')==='vault-upload'&&/\.heic$/i.test(name)),'Выберите PDF, DOCX, XLSX, JPEG или PNG до 8 МБ');
       upload={name,bytes:Buffer.from(await file.arrayBuffer())};
     }
     return {data,upload};
@@ -2528,7 +2529,7 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
     const requestArea=requestedUrl.pathname==='/requests'||requestedUrl.pathname.startsWith('/requests/');
     const csrf=digest('requests-form|'+token);
     const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
-    if(isLaunch||isTranscriber) headers['Content-Security-Policy']+="; connect-src 'self'";
+    if(isLaunch||isTranscriber||requestedUrl.pathname==='/finance/documents/') headers['Content-Security-Policy']+="; connect-src 'self'";
     const currentSession=sessionFor(read(),token);
     if(currentSession&&currentSession.expires<Date.now()+364*86400000) {
       change(state=>{const session=sessionFor(state,token);if(session)session.expires=Date.now()+365*86400000;});
@@ -2944,6 +2945,11 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
         if(!file) return reply(404,'Не найдено','text/plain; charset=utf-8');
         return reply(200,file.bytes,'text/csv; charset=utf-8',{'Content-Disposition':'attachment; filename="'+file.name+'"'});
       }
+      if(req.method==='GET'&&['/smz/original','/smz/originals.zip','/smz/originals.xlsx'].includes(path)){
+        const state=read(),actor=userFor(state,token);
+        if(actor?.role!=='admin'||actor.testRun||!actor.password||!canFinance(actor)||previewFor(state,token,actor))return reply(403,'Доступ закрыт','text/plain; charset=utf-8');
+        return serveOriginals(state,actor,path,url.searchParams,reply);
+      }
       if(req.method==='GET'&&path===prefix+'/signed-documents.zip') {
         const state=read(), actor=userFor(state,token);
         if(actor?.role!=='admin'||!actor.password||!canFinance(actor)||previewFor(state,token,actor)) {
@@ -2977,6 +2983,15 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
       trafficStage='body';
       const {data,upload}=await payload(req);
       const action=text(data,'action');
+      if(['vault-review','vault-upload','vault-batch'].includes(action)){
+        const state=read(),actor=userFor(state,token);
+        need(actor?.role==='admin'&&!actor.testRun&&actor.password&&canFinance(actor)&&!previewFor(state,token,actor),'Архив закрыт');
+        if(action==='vault-batch'){
+          try{return reply(200,JSON.stringify(vaultBatch(actor,data,upload)),'application/json')}
+          catch{return reply(200,JSON.stringify({error:'Не удалось загрузить ZIP. Проверьте имена, форматы и размеры файлов.'}),'application/json')}
+        }
+        return reply(303,'','text/plain',{Location:saveVault(state,actor,data,upload)});
+      }
       trafficReport=action==='ad-weekly-report'?'weekly':action==='ad-report'?'monthly':undefined;
       trafficStage='session';
       if(action==='login') {
@@ -3088,4 +3103,165 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
     superviseExports();
     setInterval(superviseExports, 15000).unref();
   }
+}
+
+
+function originalFormat(b){
+  if(b.subarray(0,5).toString()==='%PDF-'&&b.subarray(-4096).includes('%%EOF'))return 'pdf';
+  if(b.subarray(0,8).toString('hex')==='89504e470d0a1a0a')return 'png';
+  if(b.subarray(0,3).toString('hex')==='ffd8ff')return 'jpg';
+  if(b.subarray(4,8).toString()==='ftyp'&&['heic','heix','mif1'].includes(b.subarray(8,12).toString()))return 'heic';
+  if(b.subarray(0,4).toString('hex')==='504b0304'&&b.includes('word/document.xml')&&!b.includes('vbaProject.bin'))return 'docx';
+  return '';
+}
+function saveVault(state,user,data,upload){
+  const archive=originalsDb(),get=k=>text(data,k,400),edit=get('action')==='vault-review';
+  const uid=get('owner'),item=get('paymentId'),kind=get('kind'),decision=get('decision'),reason=get('reason');
+  const owner=state.users.find(u=>u.id===uid&&u.role==='staff'&&!u.guest&&!u.testRun);
+  const c=state.cases.find(c=>c.id===item&&c.owner===uid&&!c.testRun&&c.status!=='cancelled');
+  need(owner&&(!item||c),'Проверьте исполнителя и выбранную выплату');
+  need(Object.hasOwn(docKinds,kind)&&['review','executor','verified','excluded'].includes(decision)&&reason,'Проверьте тип файла и укажите основание');
+  const cd=get('contract')||c?.document?.contract?.date||'',period=get('workMonth')||c?.period||'';
+  need((!cd||clean(cd))&&(!period||/^\d{4}-(0[1-9]|1[0-2])$/.test(period)),'Проверьте дату и месяц');
+  const verified=decision==='verified';
+  if(verified){
+    if(['contract','renewal'].includes(kind))need(cd,'Для договора или соглашения укажите дату договора');
+    if(c){
+      need(c.period===period,'Месяц работ не совпадает с выплатой');
+      need(!c.document?.contract?.date||cd===c.document.contract.date,'Проверьте дату договора в выплате');
+      if(['order','act','pair'].includes(kind)&&c.document?.number)need(String(c.document.number)===get('number'),'Проверьте номер комплекта');
+    }
+  }
+  const changes={owner:uid,item,kind,contract:cd,period,number:get('number'),verified,signature:decision,excluded:decision==='excluded'};
+  const key=edit?get('entry'):'manual-'+id();
+  archive.exec('BEGIN IMMEDIATE');
+  try{
+    let before;
+    if(edit){
+      const f=archiveIndex(state).entries.find(f=>f.id===key);
+      need(f&&!f.broken&&!f.draft&&!f.old&&String(f.revision)===get('revision'),'Файл недоступен или уже изменён. Обновите страницу');
+      before=JSON.parse(archive.prepare('SELECT meta FROM entries WHERE id=?').get(key).meta);
+      archive.prepare('UPDATE entries SET meta=?,revision=revision+1 WHERE id=?').run(JSON.stringify({...before,...changes}),key);
+    }else{
+      const format=upload&&originalFormat(upload.bytes);
+      need(format&&new RegExp('\\.'+(format==='jpg'?'jpe?g':format)+'$','i').test(upload.name),'Проверьте содержимое и расширение файла');
+      const checksum=originalHash(upload.bytes);
+      need(!archiveEntries().some(f=>f.hash===checksum&&f.owner===uid&&f.item===item&&f.kind===kind&&!f.excluded),'Файл уже есть в архиве. Откройте существующую запись');
+      storeOriginal({...changes,name:upload.name,format,at:stamp()},upload.bytes,'manual',key);
+    }
+    archiveEvent(user.id,edit?'review':'upload',{id:key,reason,before,changes});
+    archive.exec('COMMIT');
+  }catch(e){archive.exec('ROLLBACK');throw e}
+  return '/finance/documents/?vault=people&who='+encodeURIComponent(uid)+'&file='+encodeURIComponent(key);
+}
+function vaultWorkbook(rows){
+  const xml=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const data=[['Исполнитель','Месяц','Договор','№','Сумма акта, ₽','Дата оплаты','Оплата, ₽','Статус','Что проверить','Карточка'],
+    ...rows.map(c=>[c.name,c.period,c.contract,c.number,c.total!=null?c.total/100:'',c.paid?.date,c.paid?.amount!=null?c.paid.amount/100:'',docStatus[c.result],c.issues.join('\n'),'https://tech.gomolodost.ru/finance/contractors/'+encodeURIComponent(c.owner)+'/'])];
+  const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relationships=(type,target)=>'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="'+rel+'/'+type+'" Target="'+target+'"/></Relationships>';
+  const hyperlinks=rows.map((r,i)=>'<hyperlink ref="J'+(i+2)+'" r:id="rId'+(i+1)+'"/>').join('');
+  const content={
+    'xl/worksheets/_rels/sheet1.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+rows.map((r,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/hyperlink" TargetMode="External" Target="'+xml(data[i+1][9])+'"/>').join('')+'</Relationships>',
+    '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '_rels/.rels':relationships('officeDocument','xl/workbook.xml'),
+    'xl/workbook.xml':'<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets><sheet name="Сверка" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':relationships('worksheet','worksheets/sheet1.xml'),
+    'xl/worksheets/sheet1.xml':'<worksheet xmlns="'+ns+'" xmlns:r="'+rel+'"><cols><col min="1" max="1" width="38" customWidth="1"/><col min="2" max="8" width="19" customWidth="1"/><col min="9" max="10" width="85" customWidth="1"/></cols><sheetData>'+data.map((r,i)=>'<row r="'+(i+1)+'">'+r.map(v=>typeof v==='number'?'<c><v>'+v+'</v></c>':'<c t="inlineStr"><is><t>'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData><autoFilter ref="A1:J'+data.length+'"/>'+(hyperlinks?'<hyperlinks>'+hyperlinks+'</hyperlinks>':'')+'</worksheet>'
+  };
+  return signedDocumentsZip(Object.keys(content).map(name=>({file:{id:name},internal:name})),{get:name=>({bytes:Buffer.from(content[name])})});
+}
+function serveOriginals(state,user,path,q,reply){
+  const index=archiveIndex(state);
+  const {rows,files}=selectOriginals(index,q);
+  const load=f=>{
+    const row=originalsDb().prepare('SELECT bytes FROM originals WHERE hash=?').get(f.hash);
+    need(row?.bytes.length&&originalHash(row.bytes)===f.hash,'Ошибка сверки оригинала');
+    return Buffer.from(row.bytes);
+  };
+  if(path.endsWith('.xlsx')){
+    archiveEvent(user.id,'report',{count:rows.length});
+    return reply(200,vaultWorkbook(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',{'Content-Disposition':'attachment; filename="audit.xlsx"'});
+  }
+  if(path.endsWith('.zip')){
+    const parts=[[]];let n=0;
+    const seen=new Set();
+    for(const f of files.filter(f=>!f.broken)){
+      const key=(f.owner||f.folder)+'/'+f.hash;
+      if(seen.has(key))continue;
+      seen.add(key);
+      if(n+f.size>40*1024*1024){parts.push([]);n=0}
+      parts.at(-1).push(f);n+=f.size;
+    }
+    const part=Number(q.get('part')||0);
+    if(parts.length>1&&!q.has('part')){
+      const links=parts.map((p,i)=>{q.set('part',i);return '<p><a href="?'+q.toString().replaceAll('&','&amp;')+'">Часть '+(i+1)+' · '+p.length+' файлов</a></p>'});
+      return reply(200,'<!doctype html><meta charset="utf-8"><h1>Скачать архив по частям</h1>'+links.join(''));
+    }
+    need(parts[part]?.length,'Нет доступных файлов');
+    const chosen=parts[part],lookup=new Map(chosen.map(f=>[f.id,f]));
+    const items=chosen.map(f=>({file:{id:f.id,name:[f.period,docKinds[f.kind],f.name].filter(Boolean).join(' — ')},folder:index.people.find(u=>u.id===f.owner)?.name||f.folder||'Проверить'}));
+    items.push({file:{id:'index'},internal:'audit.xlsx'});
+    const bytes=signedDocumentsZip(items,{get:key=>({bytes:key==='index'?vaultWorkbook(rows):load(lookup.get(key))})});
+    archiveEvent(user.id,'zip',{ids:[...lookup.keys()]});
+    return reply(200,bytes,'application/zip',{'Content-Disposition':'attachment; filename="originals-'+(part+1)+'.zip"'});
+  }
+  const f=index.entries.find(f=>f.id===q.get('id'));
+  if(!f||f.broken)return reply(404,'Файл недоступен','text/plain; charset=utf-8');
+  const b=load(f),mime=({pdf:'application/pdf',png:'image/png',jpg:'image/jpeg'})[originalFormat(b)];
+  const inline=!!mime&&q.get('open')==='1';
+  archiveEvent(user.id,inline?'open':'download',{id:f.id});
+  return reply(200,b,inline?mime:'application/octet-stream',{'Content-Disposition':(inline?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(f.name.replace(/[\x00-\x1f\\/]/g,'_')).replace(/['()]/g,ch=>'%'+ch.charCodeAt(0).toString(16))});
+}
+
+function unpackOriginals(bytes){
+  const files=[];
+  const e=bytes.lastIndexOf(Buffer.from([80,75,5,6]));
+  const invalid='Нужен обычный ZIP без шифрования, до 80 файлов и 24 МБ после распаковки';
+  need(e>=0&&e+22<=bytes.length&&bytes.readUInt16LE(e+10)<=100,invalid);
+  let p=bytes.readUInt32LE(e+16),total=0;
+  for(let i=0;i<bytes.readUInt16LE(e+10);i++){
+    need(p+46<=e&&bytes.readUInt32LE(p)===0x02014b50,invalid);
+    const flags=bytes.readUInt16LE(p+8),method=bytes.readUInt16LE(p+10),sum=bytes.readUInt32LE(p+16);
+    const packed=bytes.readUInt32LE(p+20),size=bytes.readUInt32LE(p+24),len=bytes.readUInt16LE(p+28),offset=bytes.readUInt32LE(p+42);
+    const path=bytes.subarray(p+46,p+46+len).toString('utf8');
+    need(!(flags&1)&&[0,8].includes(method)&&!(bytes.readUInt16LE(p+38)>>12===10)&&path.length<=380&&
+      !/[\u0000-\u001f\uFFFD\\:]/.test(path)&&!path.startsWith('/')&&!path.split('/').includes('..')&&offset+30<=e,invalid);
+    p+=46+len+bytes.readUInt16LE(p+30)+bytes.readUInt16LE(p+32);
+    if(path.endsWith('/'))continue;
+    total+=size;
+    need(size>0&&size<=8*1024*1024&&total<=24*1024*1024&&files.length<80&&bytes.readUInt32LE(offset)===0x04034b50,invalid);
+    const start=offset+30+bytes.readUInt16LE(offset+26)+bytes.readUInt16LE(offset+28);
+    need(start+packed<=e,invalid);
+    const raw=bytes.subarray(start,start+packed);
+    const b=method===0?raw:inflateRawSync(raw,{maxOutputLength:size});
+    need(b.length===size&&crc32(b)===sum,invalid);
+    const format=originalFormat(b);
+    need(format&&new RegExp('\\.'+(format==='jpg'?'jpe?g':format)+'$','i').test(path),'Не поддерживается файл '+path);
+    files.push({path,format,bytes:b,name:path.split('/').at(-1)});
+  }
+  need(files.length,'В архиве нет документов');
+  return files;
+}
+function vaultBatch(actor,data,upload){
+  const archive=originalsDb();
+  need(upload?.bytes&&/\.zip$/i.test(upload.name),'Выберите ZIP до 8 МБ');
+  const files=unpackOriginals(upload.bytes),hash=originalHash(upload.bytes);
+  const known=new Set(archiveEntries().map(f=>f.hash));
+  if(!text(data,'confirmHash'))return {preview:files.map(f=>({name:f.path,size:f.bytes.length,copy:known.has(originalHash(f.bytes))})),hash};
+  need(text(data,'confirmHash')===hash,'Состав ZIP изменился. Проверьте его заново.');
+  archive.exec('BEGIN IMMEDIATE');
+  try{
+    let added=0;
+    for(const f of files){
+      const key='zip-'+originalHash(Buffer.from(hash+'|'+f.path+'|'+originalHash(f.bytes)));
+      if(archive.prepare('SELECT id FROM entries WHERE id=?').get(key))continue;
+      storeOriginal({name:f.name,path:f.path,format:f.format,folder:upload.name,kind:'other',at:stamp(),verified:false,group:hash},f.bytes,'manual',key);
+      added++;
+    }
+    archiveEvent(actor.id,'batch',{hash,added});
+    archive.exec('COMMIT');
+    return {added};
+  }catch(e){archive.exec('ROLLBACK');throw e}
 }

@@ -443,3 +443,10 @@ form:has([data-payment-breakdown]) button:disabled{opacity:.55;cursor:default}
 .work-window strong{font-size:1.16rem;margin-bottom:.3rem}
 .work-window b{margin-top:.4rem}
 .work-links{overflow-wrap:anywhere;padding-left:1.25rem}
+
+.vault-item{padding:14px;border:1px solid #dae3ec;border-radius:12px;background:#f9fbfe;min-width:0;overflow-wrap:anywhere}
+.vault-item details{margin-top:10px;background:white}
+.vault-status{display:inline-block;font-size:.86em;font-weight:600;line-height:1.55;border-radius:6px;padding:3px 9px;margin:4px 2px}
+.vs-ok{color:#145640;background:#d9f6ec}.vs-check{color:#77470b;background:#ffedc5}.vs-missing{color:#9e252d;background:#ffe5e5}.vs-wait{color:#174983;background:#dfedff}.vs-na{color:#535e6e;background:#edf1f5}
+.vault-wrap{overflow-wrap:anywhere}
+@media(max-width:680px){.vault-item{font-size:15px}.grid:has(.vault-item){grid-template-columns:1fr}}

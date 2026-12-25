@@ -233,3 +233,31 @@ for(const box of document.querySelectorAll('[data-contract-boundary]')){
   window.addEventListener('pageshow',checkDate);
   checkDate();
 }
+
+for(const form of document.querySelectorAll('[data-vault-batch]')){
+  const input=form.querySelector('input[type=file]'),confirm=form.querySelector('[name=confirmHash]');
+  const message=form.querySelector('[role=status]'),button=form.querySelector('button');
+  input.addEventListener('change',()=>{confirm.value='';message.textContent='';button.textContent='Проверить ZIP'});
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    button.disabled=true;input.disabled=false;
+    const body=new FormData(form);
+    input.disabled=true;
+    try{
+      const response=await fetch(form.action,{method:'POST',body});
+      if(!response.ok||!response.headers.get('content-type')?.includes('application/json'))throw Error('Проверьте вход, размер и формат ZIP.');
+      const result=await response.json();
+      if(result.error)throw Error(result.error);
+      if(result.preview){
+        confirm.value=result.hash;
+        message.replaceChildren(...result.preview.map(f=>{
+          const p=document.createElement('p');p.textContent=f.name+' · '+f.size+' байт'+(f.copy?' · уже есть':'');return p;
+        }));
+        button.textContent='Загрузить на сверку · '+result.preview.length;
+      }else{
+        form.reset();confirm.value='';button.textContent='Проверить ZIP';message.textContent='Добавлено на сверку · '+result.added;
+      }
+    }catch(error){message.textContent=error.message}
+    finally{button.disabled=false;input.disabled=false}
+  });
+}
