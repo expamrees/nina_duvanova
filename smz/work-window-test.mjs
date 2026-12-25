@@ -7,7 +7,7 @@ import {Readable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 
-import {activePaymentContract,moscowToday,shiftContractDate,continuation,needsContinuation,paymentContractForCase,workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
+import {amountsMatch,fitsContract,activePaymentContract,moscowToday,shiftContractDate,continuation,needsContinuation,paymentContractForCase,workWindow,windowIssue,proposedWorkPeriod,parseWorkLinks,transitionDetails} from './payment-documents.mjs';
 
 test('continuation follows the work period and preserves previous submissions',()=>{
   const old={date:'2023-01-01',ends:'2024-01-20',next:9,archivedAt:'archived'};
@@ -48,6 +48,21 @@ test('calendar boundary, gap, later start, contract and reverse editing',()=>{
   assert.equal(workWindow(state,item).earliest,'2025-01-01');
   assert.equal(workWindow({cases:[]},item).earliest,'2025-01-01');
   assert.equal(workWindow({cases:[{...past,document:null,work:[{start:'2024-12-28',end:'2024-12-31',amount:100}]}]},item).earliest,'2025-01-05');
+});
+
+test('contract scope and line totals are checked independently',()=>{
+  const service={kind:'service',unit:'сообщение',price:10000,quantity:'3',amount:30000};
+  const work={...service,kind:'work'};
+  assert.ok(amountsMatch([service,work],60000));
+  assert.ok(!amountsMatch([service],20000));
+  assert.ok(!amountsMatch([{...service,quantity:'7'}],30000));
+  for(const type of ['services','ip']) {
+    assert.ok(fitsContract({type},[service]));
+    assert.ok(!fitsContract({type},[{...service,components:[work]}]));
+  }
+  assert.ok(fitsContract({type:'mixed'},[service,work]));
+  assert.ok(!fitsContract({type:'author'},[service]));
+  assert.ok(fitsContract({type:'author'},[work]));
 });
 
 test('optional links reject unsafe values',()=>{
@@ -171,6 +186,27 @@ test('contractor and administrator access through payment routes',async()=>{
     for(const invalid of [previous.date,'2024-02-31','']) {
       assert.equal((await post(offer('contract-offer',{contractDate:invalid}))).status,400);
     }
+    const generate={...base,action:'contract-offer',generate:'1',user:'other',contractDate:'2024-02-29',
+      customerName:'ИП Пример Иван Тестович',customerDetails:'ИП office@example.test',
+      personalDetails:'Адрес и почта user@example.test',civilStatus:'Гражданка',contractType:'services'};
+    assert.equal((await post(generate,other)).status,400);
+    assert.equal((await post(generate,accounting)).status,400);
+    assert.equal((await post(generate)).status,400);
+    change(state=>{
+      state.users.find(u=>u.id==='other').requisites={fullName:'Пример Анна Тестовна',
+        inn:'123',bank:'Пример',bik:'123',correspondent:'123',account:'123'};
+    });
+    for(const contractType of ['services','mixed','author','ip']) {
+      const result=await post({...generate,contractType});
+      assert.equal(result.status,303,result.html.slice(-440));
+      const proposed=continuation(owner()).proposal;
+      assert.equal(proposed.ends,'2025-02-28');
+      assert.equal(proposed.type,contractType);
+      const bytes=db.prepare('SELECT bytes FROM files WHERE id=?').get(proposed.file).bytes;
+      assert.equal(Buffer.from(bytes).subarray(0,5).toString(),'%PDF-');
+      assert.ok((await profile()).includes(proposed.file));
+      assert.equal((await post({...base,user:'other',action:'contract-cancel-offer',offer:proposed.file})).status,303);
+    }
     const sameEnd=await post(offer('contract-offer',{contractDate:previous.ends}));
     assert.equal(sameEnd.status,303);
     assert.equal((await post({...base,user:'other',action:'contract-cancel-offer',offer:continuation(owner()).proposal.file})).status,303);
@@ -240,6 +276,22 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal(paymentContractForCase(owner(),{period:'2024-02'}).date,correction.contractDate);
     assert.equal(paymentContractForCase(owner(),{document:{contract:{date:later.contractDate}}}).date,later.contractDate);
     assert.equal(activePaymentContract(owner()).next,1);
+    const setType={action:'contract-set-type',user:'other',contractDate:correction.contractDate,contractType:'mixed'};
+    assert.equal((await post(setType,other)).status,400);
+    assert.equal((await post(setType,accounting)).status,400);
+    assert.equal((await post(setType)).status,303);
+    assert.equal(activePaymentContract(owner()).type,'mixed');
+    assert.equal((await post({...setType,contractType:'invalid'})).status,400);
+    change(state=>{state.users.find(u=>u.id==='other').contracts=[];});
+    const first={...generate,previousDate:'',previousEnd:'',contractType:'ip'};
+    assert.equal((await post(first)).status,303);
+    const firstFile=owner().firstOffer.file;
+    assert.ok((await profile()).includes(firstFile));
+    assert.ok((await request('/finance/payments/',null,other)).html.includes(firstFile));
+    assert.equal((await post(offer('contract-sign',{previousDate:'',previousEnd:'',offer:firstFile,signedContract:'on'}),other)).status,303);
+    assert.equal(activePaymentContract(owner()).type,'ip');
+    assert.equal(activePaymentContract(owner()).customer,generate.customerName);
+    assert.equal(owner().firstOffer,undefined);
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

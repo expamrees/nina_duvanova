@@ -1,5 +1,5 @@
 import {careRatesFor,CARE_MIN_POSITIONS,CARE_MAX_POSITIONS} from './care-services.mjs';
-import {roundUnitPrice,paymentContractForCase} from './payment-documents.mjs';
+import {roundUnitPrice,paymentContractForCase,permitsPosition} from './payment-documents.mjs';
 import {contractorCatalogs,contractorGroups} from './contractor-catalogs.mjs';
 
 const careAliases=[
@@ -84,14 +84,14 @@ function catalogPositions(item,catalogs,positions,budget) {
 }
 
 export function suggestPaymentRows(state,item,user,rows) {
-  const authorOrder=paymentContractForCase(user,item)?.type==='author';
+  const contract=paymentContractForCase(user,item);
   const groups=contractorGroups(user);
   const catalogs=groups.length?[...new Set(groups)]:['assistant','care'];
   const care=catalogs.includes('care')?careRatesFor(state,item.period,user.testRun):{};
   const positions=catalogs.flatMap(group=>contractorCatalogs[group].catalog.flatMap(section=>section.items.map(position=>({
     ...position,group,section:section.id,unit:position.unit||position.suggestedUnit||(position.kind==='work'?'произведение':'услугу'),
     rate:group==='care'?care[position.id]:position.defaultRate
-  })))).filter(row=>(!authorOrder||row.kind==='work')&&roundUnitPrice(row.rate*100));
+  })))).filter(row=>permitsPosition(contract,row.kind)&&roundUnitPrice(row.rate*100));
   const byTitle=new Map(positions.map(position=>[key(position.title),position]));
   const byId=new Map(positions.map(position=>[position.id,position]));
   const sourceRows=rows.filter(row=>row.title).slice(0,20);

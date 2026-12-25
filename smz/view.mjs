@@ -10,7 +10,7 @@ import {gcAllowed,gcConfigured,gcOffer,gcPaused,gcWorkerStatus} from './getcours
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
 import {adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
-import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
+import {expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 import {confirmedPosition,contractorCatalogs,contractorGroups,generatedCatalog,isCareContractor,reportCatalogsFor,workSourceFor} from './contractor-catalogs.mjs';
 import {careRatesFor} from './care-services.mjs';
 import {suggestPaymentRows} from './payment-estimate.mjs';
@@ -469,12 +469,13 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
   let current='';
   const download=(id,label)=>state.files.some(file=>file.id===id&&file.owner===member.id)?getlink(label,'file/'+id):'';
   const flow=continuation(member);
-  if(flow.contract?.ends&&(admin||context)) {
-    const {contract,mode,proposal,renewal}=flow;
+  if(flow.contract?.ends&&(admin||context)||!flow.contract&&(admin||flow.proposal)) {
+    const {mode,proposal,renewal}=flow;
+    const contract=flow.contract||{date:'',ends:''};
     const identity=key+hidden('previousDate',contract.date)+hidden('previousEnd',contract.ends);
     const warning=expiryMessage(contract);
     if(warning&&!renewal?.submission) current+='<p class="contract-renewal-warning'+(contract.ends<moscowToday()?' is-expired':'')+'">'+esc(warning)+'.</p>';
-    if(admin&&!renewal?.submission&&!proposal) current+=form(query,'contract-choice',
+    if(admin&&contract.ends&&!renewal?.submission&&!proposal) current+=form(query,'contract-choice',
       select('После окончания договора от '+contractDate(contract.date),'mode',
         [['replacement','Заключить новый договор'],['renewal','Пролонгировать действующий']],mode),
       'Сохранить выбор',identity);
@@ -491,8 +492,17 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
           input('Начало действия','contractDate','date','','required')+
           input('Окончание действия','ends','date','','required')+
           input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"');
-        current+='<h3>Новый договор</h3><p>Укажите даты из договора. Начало может быть раньше окончания предыдущего договора. Нумерация начнётся с №1.</p>'+
-          form(query,'contract-offer',fields,'Передать на подпись',identity,true)+
+        const org=state.contractCustomer||{};
+        const generate=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
+          input('Дата договора','contractDate','date','','required')+
+          select('Для физического лица','civilStatus',[['Гражданка','Гражданка РФ'],['Гражданин','Гражданин РФ']],'Гражданка')+
+          input('Заказчик · ИП и полное ФИО','customerName','text',org.name||'','required maxlength="160"')+
+          area('Реквизиты заказчика · адрес, ИНН, ОГРНИП, банк и почта','customerDetails',org.details||'','required maxlength="1600"')+
+          area('Исполнитель · адрес, паспорт или ОГРНИП, почта','personalDetails','','required maxlength="1600"');
+        current+='<h3>Новый договор</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
+          '<p>Проверьте ФИО исполнителя и банковские реквизиты в карточке. В PDF они подставляются автоматически. Для ИП обращение выбирается автоматически.</p>'+
+          form(query,'contract-offer',generate,'Сформировать PDF и передать на подпись',identity+hidden('generate','1'))+
+          details('Загрузить свой проект',form(query,'contract-offer',fields,'Передать на подпись',identity,true))+
           details('Договор уже подписан',form(query,'contract-replace',fields+
             check('Подтверждаю подписание договора','signedContract',false,true),'Зарегистрировать договор',identity,true));
         if(renewal?.draftId) current+=details('Предыдущий проект пролонгации',download(renewal.draftId,'Скачать проект'));
@@ -550,10 +560,10 @@ function contractProfile(state,member,query,key='',admin=false) {
   const baseQuery=query.replace(/&contract=[^&]*/,'');
   const ready=resume&&!needsContinuation(member,resume,resume.period)&&transitionContractName(member).fullName&&paymentContractForCase(member,resume)?.ends;
   if(resume) key+=hidden('resume',resume.id);
-  const editableDates=admin||!selected||!selected.ends&&!selected.archivedAt;
+  const editableDates=!member.firstOffer&&(admin||!selected||!selected.ends&&!selected.archivedAt);
   const expired=selected?.ends&&selected.ends<moscowToday();
   const future=selected?.date>moscowToday();
-  const fields=hidden('previousDate',selected?.date||'')+(selected&&!admin
+  const fields=(admin&&!selected?select('Тип договора','contractType',Object.entries(contractTypes),'services'):'')+hidden('previousDate',selected?.date||'')+(selected&&!admin
     ?hidden('contractDate',selected.date)
     :input('Дата начала действия договора','contractDate','date',selected?.date,'required'))+
     input('Дата окончания действия договора','ends','date',selected?.ends,admin?'':'required')+
@@ -566,7 +576,7 @@ function contractProfile(state,member,query,key='',admin=false) {
     form(query,'contract-verify-signature','',file.signatureVerified?'Снять отметку':'Подтвердить подписи',
       key+hidden('contractFile',file.id)+hidden('verified',file.signatureVerified?'0':'1'))
   ]),'Файлы ещё не прикреплены.',true):fileList(contractFiles);
-  const savedDates=selected?'<p>'+esc(contractTypes[selected.type]||contractTypes.services)+'</p><p>Начало действия — '+esc(contractDate(selected.date))+
+  const savedDates=selected?'<p>'+esc(contractTypes[selected.type]||'Тип договора ещё не уточнён')+'</p><p>Начало действия — '+esc(contractDate(selected.date))+
     (selected.ends?'. Окончание — '+esc(contractDate(selected.ends))+'.':'. Дата окончания не указана.')+'</p>':'';
   const savedRecord=selected?.archivedAt?details('Архивный договор от '+contractDate(selected.date),savedDates):
     selected?.ends&&!expired&&!future?completedStep('Действующий договор от '+contractDate(selected.date),savedDates):
@@ -575,10 +585,10 @@ function contractProfile(state,member,query,key='',admin=false) {
     input(label,name,'text',member.requisites?.[name],'maxlength="250"')).join(''),'Сохранить реквизиты',key);
   const requisitesComplete=Object.keys(requisitesFields).every(name=>member.requisites?.[name]);
   return renewalPanel(state,member,query,key,admin)+(ready?'<p><a class="button" href="'+route+'?case='+esc(resume.id)+'">Продолжить выплату</a></p>':'')+
-    '<div id="contract-dates">'+block('Договоры','<p>Заказчик — '+esc(paymentCustomer)+'</p>'+
+    '<div id="contract-dates">'+block('Договоры','<p>Заказчик — '+esc(selected?.customer||paymentCustomer)+'</p>'+
     (contracts.length?'<p>'+contracts.map(contract=>getlink(contractDate(contract.date)+(contract.archivedAt?' (архив)':''),baseQuery+'&contract='+contract.date)).join(' · ')+(admin?' · '+getlink('Добавить прежний договор',baseQuery+'&contract=new'):'')+'</p>':'')+
     savedRecord+
-    (admin&&selected?details('Изменить тип договора',form(query,'contract-set-type',
+    (admin&&selected&&!selected.archivedAt&&!selected.continuation?.proposal?details('Изменить тип договора',form(query,'contract-set-type',
       select('Тип договора','contractType',Object.entries(contractTypes),selected.type||'services'),
       'Сохранить тип',key+hidden('contractDate',selected.date))):'')+
     (editableDates?(admin&&selected?.ends?details('Исправить запись договора',form(query,'contract-details',fields,'Сохранить данные договора',key)):
@@ -708,7 +718,7 @@ function workPage(state,user,query) {
         ...(editable&&shared?[confirmedPosition(row)?'По подтверждённому отчёту':row.needsRate||!row.id?'':manual?details('Изменить',editPaymentEntry(viewQuery,key,kind,amount,row)+
           form(viewQuery,'delete-work','','Удалить',key+hidden('work',row.id))):
           generatedCatalog(row)?'':form(viewQuery,'delete-work','','Удалить',key+hidden('work',row.id))]:[])
-      ]),'Позиций пока нет.')+(manual&&positionCount<MAX_PAYMENT_POSITIONS&&(contract?.type!=='author'||kind==='work')?
+      ]),'Позиций пока нет.')+(manual&&positionCount<MAX_PAYMENT_POSITIONS&&permitsPosition(contract,kind)?
         details(label,editPaymentEntry(viewQuery,key,kind,amount)):''));
   };
   return '<h1>Мои работы</h1>'+
@@ -727,7 +737,7 @@ function workPage(state,user,query) {
         key+hidden('work',row.id))).join('')):'')+
     (shared||rows.length?(contract?.type!=='author'||rows.some(row=>row.kind!=='work')?
       group('service','Услуги','Что вы сделали. Например, расшифровали запись, опубликовали материалы или вычитали текст.'):'')+
-      group('work','Произведения','Какие материалы вы создали и передали. Например, пост, сценарий или готовый ролик.'):'')+
+      (permitsPosition(contract,'work')||rows.some(row=>row.kind==='work')?group('work','Произведения','Какие материалы вы создали и передали. Например, пост, сценарий или готовый ролик.'):''):'')+
     '<div class="card stat">Моя сумма к выплате за '+esc(user.guest?(item?.label||'выступление'):period)+'<strong>'+(rows.some(row=>row.flatService)?rubles(amount):money(amount))+'</strong>'+payDetails(fixed,extra)+
     (fixed?'<p class="muted">Основные работы входят в фиксированную оплату.</p>':'')+next+'</div>';
 }
@@ -739,10 +749,11 @@ function changePaymentAmountForm(query,key,amount) {
       'required min="1" max="9999999999" step="1"'),
     'Пересчитать по новой сумме',key);
 }
-function paymentBreakdownForm(query,key,rows,amount,links) {
+function paymentBreakdownForm(query,key,rows,amount,links,contract) {
+  const allowed=componentKinds.filter(([kind])=>permitsPosition(contract,kind));
   const line=(row={})=>'<fieldset data-service-component><legend>Позиция</legend><div class="grid">'+
     input('Услуга или результат','lineTitle','text',row.title,'maxlength="500"')+
-    select('Вид','lineKind',componentKinds,row.kind||'service')+
+    select('Вид','lineKind',row.kind&&!permitsPosition(contract,row.kind)?componentKinds:allowed,row.kind||allowed[0][0])+
     input('Единица расчёта','lineUnit','text',row.unit,'maxlength="80"')+
     input('Количество','lineQuantity','number',row.quantity,'min="1" max="9999999" step="1"')+
     input('Цена за единицу, ₽ (кратно 10 ₽)','lineRate','number',row.price?row.price/100:'','min="10" max="9999999990" step="10"')+
@@ -753,6 +764,7 @@ function paymentBreakdownForm(query,key,rows,amount,links) {
     '<button type="button" class="secondary" data-remove-component>Убрать позицию</button></fieldset>';
   return form(query,'save-transition-rows',
     '<div data-service-components data-position-limit="'+MAX_PAYMENT_POSITIONS+'" data-payment-breakdown="'+esc(amount/100)+'">'+
+    (!fitsContract(contract,rows)?'<p class="setup-alert">'+esc(positionWarning(contract))+'</p>':'')+
     '<p class="muted">До '+MAX_PAYMENT_POSITIONS+' оплачиваемых позиций на заказ, акт и чек.</p>'+
     '<div class="breakdown-check"><div class="breakdown-totals"><span>К выплате <strong>'+rubles(amount)+'</strong></span>'+
     '<span>По позициям <output data-breakdown-total>—</output></span></div>'+
@@ -827,8 +839,8 @@ function paymentTransitionPage(state,user,item,files) {
       '<p>Ниже пример расчёта по каталогу. В редакторе укажите фактические количества.</p>'+
       table(['Позиция','Расценка и пробная сумма'],proposal.map(row=>[esc(row.title),entryAmount(row)]))+
       '<p>Итого в расчёте: '+rubles(proposal.reduce((sum,row)=>sum+(row.amount||0),0))+'</p>'+
-      paymentBreakdownForm(query,key,proposal.map(row=>({...row,quantity:undefined})),stage.amount,workLinksField(state,item)))
-    :paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item));
+      paymentBreakdownForm(query,key,proposal.map(row=>({...row,quantity:undefined})),stage.amount,workLinksField(state,item),contract))
+    :paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item),contract);
   const limits=workWindow(state,item);
   const periodLabel=period?contractDate(period.start)+' — '+contractDate(period.end):'';
   const confirmSuggestion=suggestedPeriod?form(query,'save-transition-period',
@@ -847,7 +859,7 @@ function paymentTransitionPage(state,user,item,files) {
   const instructions='<p>Укажите работы, услуги и произведения, выполненные за этот месяц. В расчёте уже есть готовые позиции. Исправьте их или замените целиком по фактически выполненным работам. Проверьте, что позиции не дублируют друг друга и их итог совпадает с суммой к выплате.</p>';
   const amountNotice=stage.amount%1000!==0?'<p class="notice">При целых количествах и расценках, кратных 10 ₽, итог тоже должен быть кратен 10 ₽. Используйте «Хочу изменить сумму» после сверки.</p>':'';
   const savedRows=readyRows?table(['Наименование','Расценка и сумма'],rows.map(row=>[esc(row.title),entryAmount(row)])):'';
-  const worksBlock=readyRows?savedRows+details('Уточнить детализацию',paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item))):instructions+preview;
+  const worksBlock=readyRows?savedRows+details('Уточнить детализацию',paymentBreakdownForm(query,key,proposal,stage.amount,workLinksField(state,item),contract)):instructions+preview;
   const periodReady=Boolean(period&&dates&&!suggestedPeriod);
   const blockers=[];
   if(proposal.length>MAX_PAYMENT_POSITIONS) {
@@ -1010,8 +1022,8 @@ function paymentPage(state,user,selected,params=new URLSearchParams()) {
       const workHref=route+workQuery;
       const blockers=[];
       if(positionCount>MAX_PAYMENT_POSITIONS) blockers.push({text:'Сократите перечень до '+MAX_PAYMENT_POSITIONS+' позиций',href:workHref});
-      if(contract?.type==='author'&&paymentPositions(services).some(row=>row.kind!=='work')) {
-        blockers.push({text:'В авторский заказ включите только произведения',href:workHref});
+      if(!fitsContract(contract,paymentPositions(services))) {
+        blockers.push({text:positionWarning(contract),href:workHref});
       }
       if(!contract?.ends) blockers.push({text:'Укажите даты договора',href:profileHref});
       if(!user.requisites?.fullName) blockers.push({text:'Укажите ФИО для заказа и акта',href:profileHref});
@@ -1252,7 +1264,7 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
       request.selfService?'Вернуть эксперту':'Вернуть на проверку',key);
     if(!request.prepared) {
       const contract=request.selfService?{...request.document.contract,contractDate:request.document.contract.date}:owner?.expertProfile;
-      const defaultPurpose=contract?.number&&contract.contractDate&&contractTypes[contract.type]
+      const defaultPurpose=contract?.number&&contract.contractDate&&expertTypes[contract.type]
         ?'Оплата по договору '+(contract.type==='author'?'авторского заказа':'возмездного оказания услуг')+
           ' № '+contract.number+' от '+contractDate(contract.contractDate)+' г.':'';
       const purpose=contract?.purposeTemplate||defaultPurpose;
@@ -1301,7 +1313,7 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     '<div class="grid">'+field('Фамилия','lastName')+field('Имя','firstName')+field('Отчество','patronymic')+field('Направление','direction')+
     input('Номер договора (для нового — следующий ПЭ при сохранении даты)','number','text',profile.number||selected.expertReservedNumber||'')+field('Дата договора','contractDate','date')+field('Окончание договора','ends','date')+
     input('Следующий номер акта','nextDocumentNumber','number',Math.max(/^ПЭ-[1-6]$/iu.test(profile.number)?2:1,Number(profile.nextDocumentNumber)||0))+
-    select('Тип договора','type',[['','Требует уточнения'],...Object.entries(contractTypes)],profile.type||'')+
+    select('Тип договора','type',[['','Требует уточнения'],...Object.entries(expertTypes)],profile.type||'')+
     field('Назначение по договору','purposeTemplate')+
     input('Файл договора, PDF','file','file','','accept=".pdf"')+
     Object.entries(requisitesFields).map(([key,label])=>input(label,key,'text',selected.requisites?.[key])).join('')+
