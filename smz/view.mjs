@@ -519,6 +519,7 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
         const org=state.contractCustomer||{};
         const generate=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
           replacementField('Дата договора',timeline)+
+          input('Окончание договора · оставьте пустым для срока в один год','ends','date','')+
           select('Для физического лица','civilStatus',[['Гражданка','Гражданка РФ'],['Гражданин','Гражданин РФ']],'Гражданка')+
           input('Заказчик · ИП и полное ФИО','customerName','text',org.name||paymentCustomer,'required maxlength="160"')+
           area('Реквизиты заказчика · адрес, ИНН, ОГРНИП, банк и почта','customerDetails',org.details||'','required maxlength="1600"')+
@@ -536,7 +537,7 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
             check('Подтверждаю, что прежняя дата ошибочна и договор по ней не подписан','correctDate',false,true),
             'Передать исправленный договор на подпись',identity+hidden('generate','1')+hidden('correctFile',fix.file.id))+'</section>';
         }
-        current+='<h3>Новый договор · '+esc(member.requisites?.fullName||member.name)+'</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
+        current+='<h3>Новый договор · '+esc(member.requisites?.fullName||member.name)+'</h3><p>Выберите срок до одного года. Нумерация начнётся с №1.</p>'+
           '<p>Проверьте ФИО исполнителя и банковские реквизиты в карточке. В PDF они подставляются автоматически. Для ИП обращение выбирается автоматически.</p>'+
           replacementSummary(member,contract,timeline)+form(query,'contract-offer',generate+
             '<button type="submit" class="secondary" name="preview" value="1" formtarget="_blank">Проверить PDF в новой вкладке</button>'+
@@ -620,6 +621,7 @@ function contractProfile(state,member,query,key='',admin=false) {
   const savedDates=selected?'<p>'+esc(contractTypes[selected.type]||'Тип договора ещё не уточнён')+'</p><p>Начало действия — '+esc(contractDate(selected.date))+
     (selected.ends?'. Окончание — '+esc(contractDate(selected.ends))+'.':'. Дата окончания не указана.')+'</p>':'';
   const savedRecord=selected?.archivedAt?details('Архивный договор от '+contractDate(selected.date),savedDates):
+    selected?.continuation?.proposal?.applied?'<h3>Договор от '+contractDate(selected.date)+' · ожидается подпись</h3>'+savedDates:
     selected?.ends&&!expired&&!future?completedStep('Действующий договор от '+contractDate(selected.date),savedDates):
     selected?'<h3>'+(expired?'Истёкший договор':future?'Договор ещё не вступил в силу':'Данные договора')+'</h3>'+savedDates:'';
   const requisites=form(query,'requisites',Object.entries(requisitesFields).map(([name,label])=>
@@ -1506,6 +1508,9 @@ function latestAgreement(state,member,archive){
     const key=encodeURIComponent(id);
     return '<a target="_blank" rel="noopener" href="'+route+'original?open=1&amp;id='+key+'">Открыть'+(entries.size>1?' '+(i+1):'')+'</a> · '+getlink('Скачать','original?id='+key);
   });
+  const pending=c.continuation?.proposal;
+  if(pending?.applied&&pending.date===c.date&&state.files.some(f=>f.id===pending.file&&f.owner===member.id&&f.type==='contract-proposal'))
+    links.unshift(getlink('Скачать договор · ожидается подпись','file/'+pending.file));
   const title=(active?'Последний договор':'Архивный договор')+' от '+contractDate(c.date)+(c.ends?' до '+contractDate(c.ends):'');
   return '<br><small>'+getlink(title,profile+'&contract='+c.date)+'<br>'+
     (links.join('<br>')||(archive?'Файл за эту дату не найден':'Архив недоступен')+' · '+getlink('Проверить',profile+'&contract='+c.date+'#contract-dates'))+'</small>';

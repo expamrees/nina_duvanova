@@ -238,7 +238,7 @@ test('contractor and administrator access through payment routes',async()=>{
     const offer=(action,fields={})=>{
       const data=new FormData();
       for(const [k,v] of Object.entries({action,user:'other',...base,contractType:'author',
-        contractDate:'2024-02-01',ends:'2035-12-31',...fields})) data.set(k,v);
+        contractDate:'2024-02-01',ends:'2025-02-01',...fields})) data.set(k,v);
       data.set('file',new Blob(['%PDF-1.7 fixture']),'test.pdf');
       return data;
     };
@@ -267,6 +267,11 @@ test('contractor and administrator access through payment routes',async()=>{
       state.users.find(u=>u.id==='other').requisites={fullName:'Пример Анна Тестовна',
         inn:'123',bank:'Пример',bik:'123',correspondent:'123',account:'123'};
     });
+    assert.equal((await post({...generate,ends:'2025-03-01'})).status,400);
+    assert.equal((await post(offer('contract-offer',{ends:'2025-02-02'}))).status,400);
+    for(const contractType of ['services','mixed','author','ip']){
+      assert.equal((await post({...generate,preview:'1',contractType,ends:'2024-08-12'})).status,200);
+    }
     const preview=await post({...generate,preview:'1'});
     assert.equal(preview.status,200);
     assert.equal(preview.bytes.subarray(0,5).toString(),'%PDF-');
@@ -324,7 +329,7 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal((await post({...feb,action:'contract-renewal-return',draftId:'existing'})).status,303);
     assert.equal(continuation(owner()).mode,'renewal');
     assert.equal((await post({...feb,action:'contract-choice',mode:'replacement'})).status,303);
-    const later={...feb,contractDate:'2024-02-21',ends:'2035-02-21'};
+    const later={...feb,contractDate:'2024-02-21',ends:'2025-02-21'};
     assert.equal((await post(offer('contract-offer',later))).status,303);
     const revoked=continuation(owner()).proposal.file;
     assert.equal((await post({...feb,action:'contract-cancel-offer',offer:revoked})).status,303);
@@ -340,17 +345,17 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal(read().cases.at(-1).paymentTransition.contractDate,later.contractDate);
     assert.equal(read().cases.at(-1).paymentTransition.actNumber.last,0);
 
-    const yesterday=shiftContractDate(moscowToday(),-1);
+    const yesterday=shiftContractDate(later.ends,-1);
     const newDates={previousDate:later.contractDate,previousEnd:later.ends,contractDate:yesterday,
-      ends:shiftContractDate(moscowToday(),365),signedContract:'on'};
+      ends:shiftContractDate(yesterday,365),signedContract:'on'};
     assert.equal((await post(offer('contract-replace',newDates))).status,400);
     change(state=>{state.users.find(u=>u.id==='other').contracts.at(-1).ends=shiftContractDate(yesterday,-1);});
     newDates.previousEnd=shiftContractDate(yesterday,-1);
     assert.equal((await post(offer('contract-replace',newDates))).status,303);
     assert.equal(activePaymentContract(owner()).date,yesterday);
-    assert.equal(paymentContractForCase(owner(),{period:yesterday.slice(0,7),workPeriod:{start:yesterday,end:moscowToday()}}).date,yesterday);
+    assert.equal(paymentContractForCase(owner(),{period:yesterday.slice(0,7),workPeriod:{start:yesterday,end:later.ends}}).date,yesterday);
     assert.equal(paymentContractForCase(owner(),read().cases.at(-1)).date,later.contractDate);
-    const correction={user:'other',action:'contract-details',previousDate:yesterday,contractDate:'2024-02-10',ends:newDates.ends};
+    const correction={user:'other',action:'contract-details',previousDate:yesterday,contractDate:'2024-02-10',ends:'2025-02-10'};
     assert.equal((await post(correction,other)).status,400);
     assert.equal((await post(correction)).status,303);
     assert.equal(activePaymentContract(owner()).date,correction.contractDate);
@@ -415,6 +420,21 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.ok(plan.html.includes('live-'+latest.id));
     assert.ok(!(await request('/finance/?period=2026-01',null,staff)).html.includes('live-'+latest.id));
     assert.equal((await request('/smz/original?open=1&id=live-'+latest.id,null,cookie)).status,200);
+    const contract=activePaymentContract(owner());
+    const {digest}=await import('./store.mjs');
+    change(state=>{
+      const u=state.users.find(x=>x.id==='other');
+      const current=activePaymentContract(u);
+      current.continuation={mode:'replacement',ends:current.ends,proposal:{...project,applied:true,snapshot:digest(JSON.stringify(target().document))}};
+      delete current.receivedAt;
+      state.files=state.files.filter(f=>f.id!==latest.id);
+    });
+    const applied=()=>post(offer('contract-sign',{previousDate:start,previousEnd:contract.ends,offer:project.file,signedContract:'on'}),other);
+    assert.equal((await applied()).status,303);
+    assert.equal((await applied()).status,400);
+    assert.equal(owner().contracts.filter(c=>!c.archivedAt).length,1);
+    assert.equal(activePaymentContract(owner()).next,2);
+    assert.equal(continuation(owner()).proposal,undefined);
     }
   } finally {
     if(database)(await import('./store.mjs')).originalsDb().close();
