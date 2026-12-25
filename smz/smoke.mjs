@@ -144,8 +144,8 @@ try {
     form.set('file',new Blob(['%PDF-1.7 fixture']),'author-contract.pdf');
     return form;
   };
-  assert.equal((await post('admin','contract-replace',newContractForm('2020-01-30'))).status,400);
-  assert.equal((await post('admin','contract-replace',newContractForm('2020-01-31'))).status,400);
+  assert.equal((await post('admin','contract-replace',newContractForm('2020-01-01'))).status,400);
+  assert.equal((await post('admin','contract-replace',newContractForm('2020-02-31'))).status,400);
   success(await post('admin','contract-replace',newContractForm('2020-02-14')));
   const registered=readPaymentState().users.find(user=>user.id===guest).contracts;
   assert.equal(registered.find(contract=>contract.date==='2020-01-01').ends,'2020-01-31');

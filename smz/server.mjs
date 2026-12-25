@@ -26,7 +26,7 @@ import {applyConfirmedRosterGroups,completeVerifiedPatronymic,confirmedPosition,
 import {CARE_MAX_POSITIONS,CARE_MIN_POSITIONS,CARE_TOLERANCE,carePositionById,careRatesFor,sampleCareRows} from './care-services.mjs';
 import {MAX_PAYMENT_POSITIONS,paymentPositions} from './payment-documents.mjs';
 import {defaultPayoutMonth} from './payment-documents.mjs';
-import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
+import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 
 const prefix = '/smz';
 function requestsSettings() {
@@ -966,8 +966,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     need(mode==='replacement','Администратор выбрал пролонгацию');
     need(signing?proposal&&proposal.file===get('offer'):!proposal,'Проект изменился. Обновите страницу');
     const {date,ends,type}=proposal||{date:get('contractDate'),ends:get('ends'),type:get('contractType')};
-    const {min}=newContractWindow(previous.ends);
-    need(clean(date)&&date>=min,'Новый договор может начаться с '+contractDate(min));
+    need(clean(date),'Укажите корректную дату начала действия договора');
     need(!owner.contracts.some(c=>c.date===date),'Договор с этой датой уже зарегистрирован');
     need(clean(ends)&&ends>=date,'Проверьте дату окончания нового договора');
     need(Object.hasOwn(contractTypes,type),'Выберите тип договора');
@@ -1046,17 +1045,11 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       const latest=activePaymentContract(owner);
       need(saved||!latest||(admin&&date<latest.date),
         'Добавьте подписанный договор через «Добавить новый договор»');
-      if(saved?.replaces&&saved.date!==date) {
-        const previous=contracts.find(entry=>entry.date===saved.replaces);
-        need(previous?.ends,'Не найдена дата окончания предыдущего договора');
-        const {min}=newContractWindow(previous.ends);
-        need(date>=min,'Укажите дату нового договора с '+contractDate(min));
-      }
       const changed=Boolean(saved&&(saved.date!==date||saved.ends!==ends));
       need(admin||!saved?.archivedAt,'Архивный договор доступен только для просмотра');
       need(!changed||!saved.continuation?.proposal,'Сначала отзовите отправленный проект договора');
-      need(!changed||!contracts.some(c=>c.replaces===editDate&&(date!==editDate||!ends||ends>=c.date)),
-        'Проверьте связь со следующим договором и пересечение сроков');
+      need(!changed||!contracts.some(c=>c.replaces===editDate&&(date!==editDate||!ends)),
+        'Сохраните дату начала и укажите срок договора, с которым связана следующая запись');
       need(admin||!changed||!saved.ends&&saved.date===date,
         'Даты сохранённого договора может исправить администратор. Для другого договора добавьте отдельную запись');
       const agreements=(owner.contractRenewals||[]).filter(entry=>entry.contractDate===editDate);

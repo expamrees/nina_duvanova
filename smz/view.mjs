@@ -10,7 +10,7 @@ import {gcAllowed,gcConfigured,gcOffer,gcPaused,gcWorkerStatus} from './getcours
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
 import {adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
-import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,newContractWindow,maximumWorkDays} from './payment-documents.mjs';
+import {expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 import {confirmedPosition,contractorCatalogs,contractorGroups,generatedCatalog,isCareContractor,reportCatalogsFor,workSourceFor} from './contractor-catalogs.mjs';
 import {careRatesFor} from './care-services.mjs';
 import {suggestPaymentRows} from './payment-estimate.mjs';
@@ -487,12 +487,11 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
           check('Я проверил даты и подписал договор','signedContract',false,true),'Отправить подписанный договор',offerKey,true);
     } else if(mode==='replacement') {
       if(admin) {
-        const {min,recommended}=newContractWindow(contract.ends);
         const fields=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
-          input('Начало действия','contractDate','date','','required min="'+min+'"')+
+          input('Начало действия','contractDate','date','','required')+
           input('Окончание действия','ends','date','','required')+
           input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"');
-        current+='<h3>Новый договор</h3><p>Можно начать с '+contractDate(min)+'. Рекомендуем с '+contractDate(recommended)+' или позже. Нумерация начнётся с №1.</p>'+
+        current+='<h3>Новый договор</h3><p>Укажите даты из договора. Начало может быть раньше окончания предыдущего договора. Нумерация начнётся с №1.</p>'+
           form(query,'contract-offer',fields,'Передать на подпись',identity,true)+
           details('Договор уже подписан',form(query,'contract-replace',fields+
             check('Подтверждаю подписание договора','signedContract',false,true),'Зарегистрировать договор',identity,true));
