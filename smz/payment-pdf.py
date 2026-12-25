@@ -34,7 +34,12 @@ def contract_pdf(doc, body, title):
                          colWidths=[245, 245], splitInRow=1, style=[
                              ('GRID', (0, 0), (-1, -1), .4, colors.grey),
                              ('VALIGN', (0, 0), (-1, -1), 'TOP')])
-    story = [Paragraph(heading, title), cell('г. Санкт-Петербург — ' + date(doc['contractDate']) + ' г.'),
+    year, month, day = doc['contractDate'].split('-')
+    months = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+    place_date = LongTable([[cell('г. Санкт-Петербург'), Paragraph(
+        f'{day} {months[int(month)-1]} {year} г.', ParagraphStyle('Date', parent=body, alignment=2))]],
+        colWidths=[245, 245])
+    story = [Paragraph(heading, title), place_date,
              parties(customer, performer), Spacer(1, 12)]
     counters = [0, 0, 0]
     section = ParagraphStyle('Section', parent=body, fontSize=11, spaceBefore=8, keepWithNext=True)

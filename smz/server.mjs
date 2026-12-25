@@ -993,6 +993,7 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       upload={name:'Договор от '+contractDate(date)+'.pdf',bytes:renderPaymentPdf({
         kind:'contract',contractType:type,contractDate:date,fullName,customer,org,details,status,clauses:contractForms[type]
       })};
+      if(get('preview')==='1') return {contractPreview:upload.bytes};
       state.contractCustomer={name:customer,details:org};
     }
     need(upload?.bytes?.length&&/\.(pdf|docx|jpg|jpeg|png)$/i.test(upload.name),'Прикрепите договор в PDF, DOCX, JPG или PNG');
@@ -1130,7 +1131,13 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       need(admin||!contract.archivedAt,'Архивный договор доступен только для просмотра');
       const key=id();
       db.prepare('INSERT INTO files VALUES (?,?)').run(key,upload.bytes);
-      state.files.push({id:key,name:upload.name,type:'contract',owner:owner.id,contractDate:date,at:stamp()});
+      const finalCopy=get('bothSigned')==='on';
+      if(finalCopy) {
+        need(admin&&!contract.archivedAt,'Итоговый экземпляр добавляет администратор к действующему договору');
+        need(/\.pdf$/i.test(upload.name)&&upload.bytes.subarray(0,5).toString()==='%PDF-','Загрузите подписанный обеими сторонами PDF');
+      }
+      state.files.push({id:key,name:upload.name,type:'contract',owner:owner.id,contractDate:date,at:stamp(),
+        ...(finalCopy?{signatureVerified:{by:user.id,at:stamp()},uploadedBy:user.id}:{})});
     }
     return {location:paymentSetup?paymentLocation:location+'&contract='+date};
   }
@@ -2962,6 +2969,9 @@ if(['--bootstrap','--add-admin'].includes(process.argv[2])) {
           item.sync={...item.sync,pending:true,next:0,generation:(item.sync?.generation||0)+1};
         }
         return outcome;
+      });
+      if(result.contractPreview) return reply(200,result.contractPreview,'application/pdf',{
+        'Content-Disposition':'inline; filename="contract-preview.pdf"','Cache-Control':'private, no-store'
       });
       if(trafficReport) trafficStage='saved';
       if(result.newPasswordToken) return reply(303,'','text/plain',{Location:result.returnTo||'/','Set-Cookie':sessionCookie(result.newPasswordToken)});

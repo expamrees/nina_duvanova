@@ -196,6 +196,11 @@ test('contractor and administrator access through payment routes',async()=>{
       state.users.find(u=>u.id==='other').requisites={fullName:'Пример Анна Тестовна',
         inn:'123',bank:'Пример',bik:'123',correspondent:'123',account:'123'};
     });
+    const preview=await post({...generate,preview:'1'});
+    assert.equal(preview.status,200);
+    assert.equal(preview.bytes.subarray(0,5).toString(),'%PDF-');
+    assert.equal(continuation(owner()).proposal,undefined);
+    assert.equal(read().contractCustomer,undefined);
     for(const contractType of ['services','mixed','author','ip']) {
       const result=await post({...generate,contractType});
       assert.equal(result.status,303,result.html.slice(-440));
@@ -292,6 +297,10 @@ test('contractor and administrator access through payment routes',async()=>{
     assert.equal(activePaymentContract(owner()).type,'ip');
     assert.equal(activePaymentContract(owner()).customer,generate.customerName);
     assert.equal(owner().firstOffer,undefined);
+    const finalCopy=()=>offer('contract-upload',{contractDate:first.contractDate,bothSigned:'on'});
+    assert.equal((await post(finalCopy(),other)).status,400);
+    assert.equal((await post(finalCopy())).status,303);
+    assert.ok(read().files.some(f=>f.type==='contract'&&f.owner==='other'&&f.contractDate===first.contractDate&&f.signatureVerified));
   } finally {
     database?.close();
     rmSync(directory,{recursive:true,force:true});

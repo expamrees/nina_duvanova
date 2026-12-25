@@ -496,12 +496,15 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
         const generate=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
           input('Дата договора','contractDate','date','','required')+
           select('Для физического лица','civilStatus',[['Гражданка','Гражданка РФ'],['Гражданин','Гражданин РФ']],'Гражданка')+
-          input('Заказчик · ИП и полное ФИО','customerName','text',org.name||'','required maxlength="160"')+
+          input('Заказчик · ИП и полное ФИО','customerName','text',org.name||paymentCustomer,'required maxlength="160"')+
           area('Реквизиты заказчика · адрес, ИНН, ОГРНИП, банк и почта','customerDetails',org.details||'','required maxlength="1600"')+
           area('Исполнитель · адрес, паспорт или ОГРНИП, почта','personalDetails','','required maxlength="1600"');
-        current+='<h3>Новый договор</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
+        current+='<h3>Новый договор · '+esc(member.requisites?.fullName||member.name)+'</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
           '<p>Проверьте ФИО исполнителя и банковские реквизиты в карточке. В PDF они подставляются автоматически. Для ИП обращение выбирается автоматически.</p>'+
-          form(query,'contract-offer',generate,'Сформировать PDF и передать на подпись',identity+hidden('generate','1'))+
+          form(query,'contract-offer',generate+
+            '<button type="submit" class="secondary" name="preview" value="1" formtarget="_blank">Проверить PDF в новой вкладке</button>'+
+            '<p class="muted">Предпросмотр не отправляет договор. После сверки вернитесь в эту вкладку и передайте договор подрядчику.</p>',
+            'Передать договор на подпись',identity+hidden('generate','1'))+
           details('Загрузить свой проект',form(query,'contract-offer',fields,'Передать на подпись',identity,true))+
           details('Договор уже подписан',form(query,'contract-replace',fields+
             check('Подтверждаю подписание договора','signedContract',false,true),'Зарегистрировать договор',identity,true));
@@ -596,6 +599,11 @@ function contractProfile(state,member,query,key='',admin=false) {
     (selected&&(!expired&&!selected.archivedAt||admin)?form(query,'contract-upload',
       input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"'),'Прикрепить договор',
       key+hidden('contractDate',selected.date),true):!selected?'<p class="muted">Файл договора можно прикрепить после сохранения дат.</p>':'')+
+    (admin&&selected&&!selected.archivedAt?details('Подписать со стороны заказчика',
+      '<p>Скачайте экземпляр подрядчика из списка, подпишите и загрузите PDF с обеими подписями. Исходный файл сохранится.</p>'+
+      form(query,'contract-upload',input('Экземпляр с обеими подписями','file','file','','required accept=".pdf"')+
+        check('Я подписал договор и проверил обе подписи','bothSigned',false,true),
+        'Сохранить подписанный PDF',key+hidden('contractDate',selected.date),true)):'')+
     contractFileList)+'</div>'+
     '<div id="contract-requisites">'+(requisitesComplete?completedStep('Реквизиты самозанятого заполнены',requisites):
       block('Реквизиты самозанятого',requisites))+'</div>';
