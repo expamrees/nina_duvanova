@@ -1,4 +1,4 @@
-import {parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
+import {replacementTimeline,parseWorkLinks,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {createServer} from 'node:http';
 import {fork} from 'node:child_process';
@@ -721,13 +721,14 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
       change.before={status:row.status,values:row.values};
       const values={...row.original,...row.values};
       if(status==='confirmed'){
-        for(const field of ['date','contract','start','end','accepted','actualStart','actualEnd','refDate','ends']){
-          if(!data.has(field)||!(field in values||field==='ends'&&row.kind==='contract')) continue;
+        for(const field of ['date','contract','start','end','accepted','actualStart','actualEnd','refDate','ends','effective']){
+          if(!data.has(field)||!(field in values||field==='effective'&&values.title==='Расторжение'||field==='ends'&&row.kind==='contract')) continue;
           const value=get(field);
           need(!value||clean(value),'Проверьте даты');
           values[field]=value;
         }
         need(values.date,'Заполните дату документа');
+        if(values.title==='Расторжение')need(values.effective&&values.effective>=values.contract,'Укажите дату прекращения договора');
         if(row.kind==='contract') need(!values.ends||values.ends>=values.date,'Проверьте окончание договора');
         if(row.kind==='act'){
           for(const field of ['number','act','ref']){
@@ -1035,6 +1036,12 @@ function handle(state,user,data,action,upload,verifiedCare=false) {
     const ends=proposal?.ends||(generate&&clean(date)?renewalEnd(date):get('ends'));
     need(clean(date),'Укажите корректную дату начала действия договора');
     need(!(owner.contracts||[]).some(c=>c.date===date),'Договор с этой датой уже зарегистрирован');
+    const timeline=replacementTimeline(state,owner,db);
+    const conflicts=[];
+    if(date<=timeline.contractEnd) conflicts.push('Предыдущий договор действует по '+contractDate(timeline.contractEnd)+'.');
+    if(date<=timeline.workEnd) conflicts.push('Предыдущие работы заканчиваются '+contractDate(timeline.workEnd)+'.');
+    if(conflicts.length)need(false,signing?'Даты изменились. Обратитесь к администратору для проверки договора.':
+      conflicts.join(' ')+(timeline.earliest?' Укажите дату с '+contractDate(timeline.earliest)+'.':''));
     need(clean(ends)&&ends>=date,'Проверьте дату окончания нового договора');
     need(Object.hasOwn(contractTypes,type),'Выберите тип договора');
     const offer=action==='contract-offer';

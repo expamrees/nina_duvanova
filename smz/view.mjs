@@ -1,4 +1,4 @@
-import {workWindow,windowIssue} from './payment-documents.mjs';
+import {replacementTimeline,workWindow,windowIssue} from './payment-documents.mjs';
 
 import {db,digest,stages,month,waitSince,workFingerprint,awaitingSignature,payBreakdown,highestContractDocumentNumber,canRecalculatePayment,canRestartPayment,canReissuePaidPaymentDocuments,adCommission,trafficCommissionPlan,previousWeek,validReportWeek,weekEnd} from './store.mjs';
 import {analyticsPage} from './analytics-view.mjs';
@@ -462,6 +462,28 @@ function renewalPrompt(member,item) {
       '?tab=contract-profile'+(item?'&resume='+encodeURIComponent(item.id):'')+'#contract-renewal')+'</p>';
 }
 const renewalRegistryHint='После проверки соглашение появится в разделе «Договоры и реквизиты».';
+function replacementSummary(member,contract,info){
+  const {last,ends,earliest,warnings}=info;
+  const fmt=d=>d?esc(contractDate(String(d))):'—';
+  const prior=contract.date?'<strong>'+esc(contractTypes[contract.type]||'Договор')+'</strong> · '+fmt(contract.date)+' — '+fmt(ends)+
+    (ends&&ends<moscowToday()?' · срок истёк':''):(info.hasArchive||last?'Нет действующей записи в карточке':'Первый договор');
+  const status=last?.archive?'По архиву · нет данных об оплате':last?.paid?'Оплачено':last?.status==='payment'?'Ожидает оплаты':'Оплата не подтверждена';
+  return '<section class="card"><h3>Предыдущий договор и последние работы</h3><p>'+prior+'</p>'+
+    (last?'<p>'+(last.contract!==contract.date?'Последний акт по другому договору от '+fmt(last.contract)+'<br>':'')+
+      'Заказ № '+esc(last.number)+' от '+fmt(last.orderDate)+' · <strong>Акт № '+esc(last.number)+' от '+fmt(last.actDate)+'</strong><br>'+
+      'Работы с '+fmt(last.start)+' по '+fmt(last.end)+' · '+(Number.isFinite(last.total)?rubles(last.total):'Сумма неизвестна')+' · '+status+'</p>':
+      '<p>Подтверждённых актов пока нет.</p>')+
+    (earliest?'<p><strong>Начало нового договора по проверенным датам — с '+fmt(earliest)+'</strong></p>':'')+
+    (warnings.length?'<p class="setup-alert">'+warnings.map(esc).join('<br>')+'</p>':'')+
+    (info.hasArchive?getlink('Посмотреть историю сотрудничества','?tab=people&person='+encodeURIComponent(member.id)+'&archive=1'):'')+'</section>';
+}
+function replacementField(label,info){
+  const {contractEnd,workEnd,earliest,duplicateDates,warnings}=info;
+  return '<div data-contract-boundary="'+esc(JSON.stringify({contractEnd,workEnd,earliest,duplicateDates,review:!!warnings.length}))+'">'+
+    input(label,'contractDate','date','','required')+
+    (earliest?button('Подставить ближайшую свободную дату',true,'type="button"'):'')+
+    '<p role="status" aria-live="polite"></p></div>';
+}
 function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
   const history=includeHistory?(member.contractRenewals||[]).filter(entry=>entry.approvedAt&&!entry.archivedAt).slice().reverse():[];
   const archived=includeHistory?(member.contractRenewals||[]).filter(entry=>entry.archivedAt).slice().reverse():[];
@@ -488,20 +510,21 @@ function renewalPanel(state,member,query,key,admin,{includeHistory=true}={}) {
           check('Я проверил даты и подписал договор','signedContract',false,true),'Отправить подписанный договор',offerKey,true);
     } else if(mode==='replacement') {
       if(admin) {
+        const timeline=replacementTimeline(state,member,db);
         const fields=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
-          input('Начало действия','contractDate','date','','required')+
+          replacementField('Начало действия',timeline)+
           input('Окончание действия','ends','date','','required')+
           input('Файл договора','file','file','','required accept=".pdf,.docx,.jpg,.jpeg,.png"');
         const org=state.contractCustomer||{};
         const generate=select('Тип договора','contractType',Object.entries(contractTypes),contract.type||'services')+
-          input('Дата договора','contractDate','date','','required')+
+          replacementField('Дата договора',timeline)+
           select('Для физического лица','civilStatus',[['Гражданка','Гражданка РФ'],['Гражданин','Гражданин РФ']],'Гражданка')+
           input('Заказчик · ИП и полное ФИО','customerName','text',org.name||paymentCustomer,'required maxlength="160"')+
           area('Реквизиты заказчика · адрес, ИНН, ОГРНИП, банк и почта','customerDetails',org.details||'','required maxlength="1600"')+
           area('Исполнитель · адрес, паспорт или ОГРНИП, почта','personalDetails','','required maxlength="1600"');
         current+='<h3>Новый договор · '+esc(member.requisites?.fullName||member.name)+'</h3><p>Срок по шаблону — один год с подписания. Нумерация начнётся с №1. Для другого срока загрузите готовый файл.</p>'+
           '<p>Проверьте ФИО исполнителя и банковские реквизиты в карточке. В PDF они подставляются автоматически. Для ИП обращение выбирается автоматически.</p>'+
-          form(query,'contract-offer',generate+
+          replacementSummary(member,contract,timeline)+form(query,'contract-offer',generate+
             '<button type="submit" class="secondary" name="preview" value="1" formtarget="_blank">Проверить PDF в новой вкладке</button>'+
             '<p class="muted">Предпросмотр не отправляет договор. После сверки вернитесь в эту вкладку и передайте договор подрядчику.</p>',
             'Передать договор на подпись',identity+hidden('generate','1'))+
@@ -641,7 +664,7 @@ function contractorArchive(state,member,key,query){
     .sort((a,b)=>dateOf(b).localeCompare(dateOf(a)));
   const total=rows=>rubles(rows.filter(r=>r.kind==='act').reduce((n,r)=>n+source(r).amount,0));
   const statuses={review:'На сверке',archive:'По архиву',confirmed:'Проверено',excluded:'Исключено'};
-  const dateNames={contract:'Договор от',date:'Дата документа',start:'План с',end:'План по',accepted:'Дата акта',actualStart:'Факт с',actualEnd:'Факт по',refDate:'Дата заказа в акте',ends:'Подтверждённое окончание'};
+  const dateNames={contract:'Договор от',date:'Дата документа',start:'План с',end:'План по',accepted:'Дата акта',actualStart:'Факт с',actualEnd:'Факт по',refDate:'Дата заказа в акте',ends:'Подтверждённое окончание',effective:'Дата прекращения договора'};
   function item(r){
     const o=source(r);
     const date=historyDate(o.date);
@@ -662,7 +685,7 @@ function contractorArchive(state,member,key,query){
       r.kind==='contract'?'<p>'+esc(o.term)+(o.automatic?' · предусмотрено автопродление':'')+
       (o.ends?' · до '+historyDate(o.ends):'')+(c?' · в портале до '+historyDate(c.ends):' · в портале на эту дату нет записи')+'</p>':
       '<p>К договору от '+historyDate(o.contract)+'</p>';
-    const editing=Object.entries(dateNames).filter(([field])=>field in o||field==='ends'&&r.kind==='contract')
+    const editing=Object.entries(dateNames).filter(([field])=>field in o||field==='effective'&&o.title==='Расторжение'||field==='ends'&&r.kind==='contract')
       .map(([field,label])=>input(label,field,'date',o[field]||'')).join('')+
       (act?input('Номер заказа','number','text',o.number)+input('Номер акта','act','text',o.act)+
       input('Заказ в акте','ref','text',o.ref)+input('Итог акта, ₽','amount','text',String(o.amount/100)):'');
@@ -1907,6 +1930,6 @@ export function render(state,user,query,message,preview=false,trafficDraft,servi
     (user&&!user.testRun?'<div class="panel-layout"><aside class="panel-sidebar" aria-label="Сервисы">'+services(user).map(([label,path])=>'<a href="'+path+'"'+(servicePage?.path===path?' aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</aside>':'')+
     '<main>'+navigation+(message?'<p class="notice" role="status">'+esc(message)+'</p>':'')+html+'</main>'+(user&&!user.testRun?'</div>':'')+
     (servicePage?.script?'<script defer src="'+esc(servicePage.script)+'"></script>':'')+
-    (html.includes('data-service-components')||html.includes('data-payment-pricing')||html.includes('data-work-period')||
+    (html.includes('data-contract-boundary')||html.includes('data-service-components')||html.includes('data-payment-pricing')||html.includes('data-work-period')||
       html.includes('data-payout-document-dates')?'<script defer src="/smz/service-components.js"></script>':'')+'</body></html>';
 }

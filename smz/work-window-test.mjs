@@ -236,8 +236,10 @@ test('contractor and administrator access through payment routes',async()=>{
       assert.equal((await post({...base,user:'other',action:'contract-cancel-offer',offer:proposed.file})).status,303);
     }
     const sameEnd=await post(offer('contract-offer',{contractDate:previous.ends}));
-    assert.equal(sameEnd.status,303);
-    assert.equal((await post({...base,user:'other',action:'contract-cancel-offer',offer:continuation(owner()).proposal.file})).status,303);
+    assert.equal(sameEnd.status,400);
+    assert.ok(adminPage.html.includes('data-contract-boundary')&&adminPage.html.includes('02.01.2024'));
+    assert.equal((await post({...generate,contractDate:previous.ends,preview:'1'})).status,400);
+    assert.equal(continuation(owner()).proposal,undefined);
     assert.equal((await post(offer('contract-offer'),other)).status,400);
     const sent=await post(offer('contract-offer'));
     assert.equal(sent.status,303,sent.html.slice(-450));
@@ -293,9 +295,12 @@ test('contractor and administrator access through payment routes',async()=>{
     const yesterday=shiftContractDate(moscowToday(),-1);
     const newDates={previousDate:later.contractDate,previousEnd:later.ends,contractDate:yesterday,
       ends:shiftContractDate(moscowToday(),365),signedContract:'on'};
+    assert.equal((await post(offer('contract-replace',newDates))).status,400);
+    change(state=>{state.users.find(u=>u.id==='other').contracts.at(-1).ends=shiftContractDate(yesterday,-1);});
+    newDates.previousEnd=shiftContractDate(yesterday,-1);
     assert.equal((await post(offer('contract-replace',newDates))).status,303);
     assert.equal(activePaymentContract(owner()).date,yesterday);
-    assert.equal(paymentContractForCase(owner(),{period:yesterday.slice(0,7)}).date,yesterday);
+    assert.equal(paymentContractForCase(owner(),{period:yesterday.slice(0,7),workPeriod:{start:yesterday,end:moscowToday()}}).date,yesterday);
     assert.equal(paymentContractForCase(owner(),read().cases.at(-1)).date,later.contractDate);
     const correction={user:'other',action:'contract-details',previousDate:yesterday,contractDate:'2024-02-10',ends:newDates.ends};
     assert.equal((await post(correction,other)).status,400);
@@ -328,4 +333,30 @@ test('contractor and administrator access through payment routes',async()=>{
     database?.close();
     rmSync(directory,{recursive:true,force:true});
   }
+});
+
+test('replacement uses real work dates and respects archive decisions without changing payments',async()=>{
+  const {replacementTimeline}=await import('./payment-documents.mjs');
+  const user={id:'a',contracts:[{date:'2025-11-11',ends:'2027-11-11',archivedAt:'old'},
+    {date:'2026-11-19',ends:'2026-12-24',replaces:'2025-11-11'}]};
+  const doc={contract:{date:'2026-11-19'},number:1,actDate:'2026-12-18',start:'2026-12-10',end:'2026-12-18',total:3405000};
+  const state={cases:[{owner:'a',status:'payment',document:doc},
+    {owner:'a',document:{...doc,number:13,actDate:'2026-11-11',end:'2026-11-11',start:'2026-11-03',contract:{date:'2025-11-11'}}},
+    {owner:'a',status:'cancelled',document:{...doc,end:'2027-01-15'}},{owner:'other',document:{...doc,end:'2028-01-01'}}]};
+  const rows=[{kind:'contract',status:'confirmed',original:{date:'2025-11-11',ends:'2027-11-11'}}];
+  const info=()=>replacementTimeline(state,user,{prepare:()=>({get:()=>({body:JSON.stringify({rows})})})});
+  const before=JSON.stringify({state,user});
+  assert.equal(info().earliest,'2026-12-25');
+  assert.equal(info().last.number,1);
+  assert.equal(info().last.paid,false);
+  assert.equal(JSON.stringify({state,user}),before);
+  rows.push({kind:'act',status:'review',original:{contract:doc.contract.date,act:'2',actualStart:doc.start,actualEnd:'2026-12-31',accepted:'2027-01-01'}});
+  assert.equal(info().earliest,'2026-12-25');
+  assert.ok(info().warnings.length);
+  rows.at(-1).status='confirmed';
+  assert.equal(info().earliest,'2027-01-01');
+  assert.ok(info().warnings.length);
+  rows.at(-1).status='excluded';
+  rows.push({kind:'event',status:'confirmed',original:{title:'Расторжение',contract:doc.contract.date,effective:'2026-12-20'}});
+  assert.equal(info().earliest,'2026-12-21');
 });

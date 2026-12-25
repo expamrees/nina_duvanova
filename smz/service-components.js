@@ -211,3 +211,25 @@ for (const dates of document.querySelectorAll('[data-payout-document-dates]')) {
   dates.addEventListener('change',update);
   update();
 }
+
+for(const box of document.querySelectorAll('[data-contract-boundary]')){
+  const {contractEnd,workEnd,earliest,duplicateDates,review}=JSON.parse(box.dataset.contractBoundary);
+  const field=box.querySelector('input'),message=box.querySelector('[role=status]');
+  const fmt=d=>d.split('-').reverse().join('.');
+  function checkDate(){
+    const d=field.value,issues=[];
+    if(d&&d<=contractEnd)issues.push('Предыдущий договор действует по '+fmt(contractEnd)+'.');
+    if(d&&d<=workEnd)issues.push('Предыдущие работы заканчиваются '+fmt(workEnd)+'.');
+    if(d&&duplicateDates.includes(d))issues.push('Договор с этой датой уже зарегистрирован.');
+    const error=issues.join(' ')+(issues.length&&earliest?' Укажите дату с '+fmt(earliest)+'.':'');
+    field.setCustomValidity(error);
+    message.textContent=!d?'':error||(review?'По проверенным датам пересечений нет. Сверьте спорные записи.':'Пересечений нет.');
+    message.style.color=error?'#a12020':review?'#795008':'#146541';
+    for(const button of field.form.querySelectorAll('button:not([type=button])'))button.disabled=!!error;
+  }
+  box.querySelector('button')?.addEventListener('click',()=>{field.value=earliest;checkDate();field.focus()});
+  field.addEventListener('input',checkDate);
+  field.addEventListener('change',checkDate);
+  window.addEventListener('pageshow',checkDate);
+  checkDate();
+}

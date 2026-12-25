@@ -696,3 +696,70 @@ export const contractForms = {
   ],
 };
 contractForms.ip=contractForms.services;
+
+// Replacement dates are inclusive. This read-only summary never reassigns payments.
+export function replacementTimeline(state,user,db){
+  const valid=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+  const previous=activePaymentContract(user);
+  const known=(user.contracts||[]).filter(c=>!c.testFixture);
+  const contracts=new Map(known.filter(c=>!c.archivedAt).map(c=>[c.date,{...c}]));
+  const archive=user.testRun?null:db.prepare('SELECT body FROM contractor_history WHERE owner=?').get(user.id);
+  const rows=archive?JSON.parse(archive.body).rows.filter(r=>r.status!=='excluded'):[];
+  const warnings=new Set();
+  const confirmed=kind=>rows.filter(r=>r.status==='confirmed'&&r.kind===kind).map(r=>r.values||r.original);
+  if(rows.some(r=>r.status!=='confirmed'))warnings.add('В истории есть непроверенные записи. Сверьте даты перед отправкой.');
+  for(const c of confirmed('contract')){
+    if(!known.some(k=>k.date===c.date)) contracts.set(c.date,{...c});
+    else if(c.ends&&contracts.has(c.date)&&contracts.get(c.date).ends!==c.ends)
+      warnings.add('Срок договора от '+contractDate(c.date)+' в архиве отличается от срока в карточке.');
+  }
+  for(const event of confirmed('event')){
+    const c=contracts.get(event.contract);
+    if(!c)continue;
+    if(event.title==='Расторжение'&&valid(event.effective)&&event.effective>=c.date&&(!c.ends||event.effective<=c.ends))c.ends=event.effective;
+    else if(event.title==='Расторжение'||event.title==='Пролонгация')warnings.add('Сверьте срок по соглашению от '+contractDate(event.date)+'.');
+  }
+  let contractEnd='',workEnd='';
+  for(const c of contracts.values()){
+    const successor=known.filter(k=>k.replaces===c.date&&valid(k.date)).sort((a,b)=>a.date.localeCompare(b.date))[0];
+    if(successor){
+      if(successor.date<=c.date)continue;
+      const limit=shiftContractDate(successor.date,-1);
+      if(!valid(c.ends)||c.ends>limit)c.ends=limit;
+    }
+    if(!valid(c.ends)||!valid(c.date)||c.ends<c.date)warnings.add('Уточните даты предыдущего договора.');
+    else if(c.ends>contractEnd)contractEnd=c.ends;
+  }
+  const acts=[];
+  for(const c of state.cases||[]){
+    if(c.owner!==user.id||c.testRun||c.label||c.status==='cancelled'||!c.document)continue;
+    const d=c.document;
+    acts.push({contract:d.contract?.date,number:d.number,orderDate:d.orderDate,actDate:d.actDate,
+      start:d.start,end:d.end,total:d.total,paid:!!c.paid,status:c.status});
+  }
+  for(const a of confirmed('act')){
+    const match=acts.find(d=>d.contract===a.contract&&Number(d.number)===Number(a.act));
+    if(match){
+      if(match.actDate!==a.accepted||match.start!==a.actualStart||match.end!==a.actualEnd||match.total!==a.amount)
+        warnings.add('Данные акта № '+a.act+' отличаются в архиве и выплате. Сверьте обе версии.');
+      else continue;
+    }
+    acts.push({contract:a.contract,number:a.act,orderDate:a.date,actDate:a.accepted,start:a.actualStart,end:a.actualEnd,total:a.amount,archive:true});
+  }
+  for(const d of acts){
+    if(!valid(d.actDate)||!valid(d.start)||!valid(d.end)||d.start>d.end||d.actDate<d.end||!valid(d.contract))
+      warnings.add('Проверьте даты акта № '+(d.number||'—')+' и период работ.');
+    if(valid(d.end)&&d.end>workEnd)workEnd=d.end;
+    const c=contracts.get(d.contract);
+    if(c&&valid(c.ends)&&(d.actDate>c.ends||d.end>c.ends))
+      warnings.add('Акт № '+d.number+' или работы датированы позже окончания договора '+contractDate(c.ends)+'.');
+    if(!c&&!known.some(k=>k.date===d.contract))warnings.add('Уточните договор по акту № '+(d.number||'—')+'.');
+  }
+  acts.sort((a,b)=>String(b.actDate||'').localeCompare(String(a.actDate||''))||String(b.end||'').localeCompare(String(a.end||'')));
+  const last=acts[0],boundary=contractEnd>workEnd?contractEnd:workEnd;
+  let earliest=boundary&&boundary<'9999-12-31'?shiftContractDate(boundary,1):'';
+  while(earliest&&known.some(c=>c.date===earliest))earliest=earliest<'9999-12-31'?shiftContractDate(earliest,1):'';
+  const ends=contracts.get(previous?.date)?.ends||previous?.ends;
+  return {last,ends,contractEnd,workEnd,earliest,warnings:[...warnings],hasArchive:!!archive,
+    duplicateDates:known.map(c=>c.date).filter(valid)};
+}
