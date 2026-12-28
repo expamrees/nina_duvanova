@@ -133,8 +133,11 @@ export function trafficCommissionPlan(state,period) {
     const commission=report?adCommission(report):weeks.reduce((total,week)=>total+adCommission(week),0);
     const paid=interimPaid+(report?.paid?(report.paid.amount??commission):0);
     const remaining=Math.max(0,commission-paid);
-    return {owner,report,weeks,commission,paid,remaining,
-      version:workFingerprint([owner,period,report?.id||null,commission,paid])};
+    const basis=[owner,period,report?.id||null,commission,paid];
+    // Preserve existing payment marks until a report contributing to the amount is edited.
+    const sources=report?[report]:weeks;
+    if(sources.some(r=>r.revision)) basis.push(sources.map(r=>[r.id,r.revision??0]));
+    return {owner,report,weeks,commission,paid,remaining,version:workFingerprint(basis)};
   });
 }
 export const stages = {

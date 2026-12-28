@@ -391,13 +391,16 @@ try {
     advertisers[login]=account;
     success(await post('admin','member',{user:account,firstName:login,lastName:'Тестовый',email:login+'@example.test',role:'staff',advertiser:'on',active:'on'}));
   }
-  const ad={period:targetPeriod,description:'Отчёт первой команды',net:'10000',commission:'1500',payments:'5',revenue:'23000'};
+  const ad={period:targetPeriod,description:'Отчёт первой команды',reportFormat:'2',revision:'new',feeMode:'split',
+    'healthy-feet.activity':'on','healthy-legs.activity':'off','healthy-feet.net':'10000',
+    'healthy-feet.commission':'1500','healthy-feet.payments':'5','healthy-feet.revenue':'23000'};
   const planAmount=html=>Number(html.match(/class="plan-amount">([\d\s]+,\d{2})/)[1].replace(/[\s,]/g,''));
   const planBeforeAds=await get('admin','?tab=plan&period='+targetPeriod);
   const {change,previousWeek}=await import('./store.mjs');
   const week=previousWeek();
   const weekQuery='?tab=ads-week&period='+week;
-  const weekly={period:week,description:'Отчёт за неделю',net:'4000',commission:'600',payments:'0',revenue:'0'};
+  const weekly={...ad,period:week,description:'Отчёт за неделю','healthy-feet.net':'4000',
+    'healthy-feet.commission':'600','healthy-feet.payments':'0','healthy-feet.revenue':'0'};
   assert.match(await get('ads-one',''),/<h1>Еженедельный отчёт<\/h1>/);
   assert.doesNotMatch(await get('ads-one',''),/Мои работы|Ежемесячная выплата/);
   assert.equal((await post('ads-one','my-month')).status,400);
@@ -407,18 +410,18 @@ try {
     method:'POST',headers:{Origin:base,Cookie:users['ads-one']},
     body:new URLSearchParams({...fields,action:'ad-weekly-report'}),redirect:'manual'
   });
-  const rejectedWeekly=await submitWeekly({...weekly,net:'4 00'});
+  const rejectedWeekly=await submitWeekly({...weekly,'healthy-feet.net':'4 00'});
   assert.equal(rejectedWeekly.status,400);
   assert.ok(rejectedWeekly.headers.get('x-request-id'));
   const rejectedForm=await rejectedWeekly.text();
-  assert.match(rejectedForm,/Проверьте поле «Расходы на рекламу без комиссии»/);
-  assert.match(rejectedForm,/name="net" value="4 00"/);
+  assert.match(rejectedForm,/Проверьте поле «Здоровые стопы.*бюджет»/);
+  assert.match(rejectedForm,/name="healthy-feet.net" value="4 00"/);
   assert.match(rejectedForm,/Отчёт за неделю<\/textarea>/);
   assert.doesNotMatch(await get('admin','?tab=ads&period='+week),/Отчёт за неделю/);
-  assert.equal((await submitWeekly({...weekly,revenue:'1'})).status,400);
-  assert.equal((await submitWeekly({...weekly,net:'4\u202f000,50 ₽'})).status,303);
+  assert.equal((await submitWeekly({...weekly,'healthy-feet.revenue':'1'})).status,400);
+  assert.equal((await submitWeekly({...weekly,'healthy-feet.net':'4\u202f000,50 ₽'})).status,303);
   assert.match(await get('admin','?tab=ads&period='+week),/4\s600,50/);
-  success(await post('ads-one','ad-weekly-report',{...weekly,description:'Уточнённый отчёт за неделю'}));
+  success(await post('ads-one','ad-weekly-report',{...weekly,revision:'1',description:'Уточнённый отчёт за неделю'}));
   assert.match(await get('admin','?tab=ads&period='+week),/Уточнённый отчёт за неделю/);
   assert.match(await get('ads-one',weekQuery),/-100\s?%/);
   assert.doesNotMatch(await get('ads-two',weekQuery),/Уточнённый отчёт за неделю/);
@@ -427,19 +430,19 @@ try {
   assert.match(await get('admin',weekQuery),/Внести отчёт/);
   assert.match(await get('admin',adminWeeklyQuery),/Сохранить отчёт/);
   const enteredForSecond={...weekly,user:secondAdvertiser,description:'Отчёт внесён администратором'};
-  const invalidAdminReport=await post('admin','ad-weekly-report',{...enteredForSecond,commission:'-1'},adminWeeklyQuery);
+  const invalidAdminReport=await post('admin','ad-weekly-report',{...enteredForSecond,'healthy-feet.commission':'-1'},adminWeeklyQuery);
   assert.equal(invalidAdminReport.status,400);
   assert.match(invalidAdminReport.html,/Отчёт внесён администратором<\/textarea>/);
   success(await post('admin','ad-weekly-report',enteredForSecond,adminWeeklyQuery));
   assert.match(await get('ads-two',weekQuery),/Отчёт внесён администратором/);
   assert.doesNotMatch(await get('ads-one',weekQuery),/Отчёт внесён администратором/);
-  success(await post('ads-one','ad-weekly-report',{...enteredForSecond,description:'Свой отчёт с чужим ID'},weekQuery));
+  assert.equal((await post('ads-one','ad-weekly-report',{...enteredForSecond,description:'Свой отчёт с чужим ID'},weekQuery)).status,400);
   assert.match(await get('ads-two',weekQuery),/Отчёт внесён администратором/);
   assert.doesNotMatch(await get('ads-two',weekQuery),/Свой отчёт с чужим ID/);
   const sameMonth=week.startsWith(targetPeriod+'-');
   assert.equal(planAmount(await get('admin','?tab=plan&period='+targetPeriod))-planAmount(planBeforeAds),sameMonth?120000:0);
   assert.match(await get('admin','?tab=plan&period='+week.slice(0,7)),/По недельным отчётам/);
-  assert.equal((await post('ads-one','ad-report',{...ad,commission:'-1'})).status,400);
+  assert.equal((await post('ads-one','ad-report',{...ad,'healthy-feet.commission':'-1'})).status,400);
   success(await post('ads-one','ad-report',ad));
   assert.match(await get('ads-one','?tab=ads&period='+targetPeriod),/Отчёт первой команды/);
   assert.doesNotMatch(await get('ads-two','?tab=ads&period='+targetPeriod),/Отчёт первой команды/);
@@ -449,7 +452,7 @@ try {
   const firstAdvertiser=advertisers['ads-one'];
   const adminMonthlyQuery='?tab=ads-month&period='+targetPeriod+'&reportOwner='+firstAdvertiser;
   assert.match(await get('admin',adminMonthlyQuery),/Отчёт первой команды<\/textarea>/);
-  success(await post('admin','ad-report',{...ad,user:firstAdvertiser,description:'Отчёт исправлен администратором'},adminMonthlyQuery));
+  success(await post('admin','ad-report',{...ad,revision:'1',user:firstAdvertiser,description:'Отчёт исправлен администратором'},adminMonthlyQuery));
   assert.match(await get('ads-one','?tab=ads&period='+targetPeriod),/Отчёт исправлен администратором/);
   const planWithAds=await get('admin','?tab=plan&period='+targetPeriod);
   assert.match(planWithAds,sameMonth?/Комиссии таргетологов 2\s?100,00/:/Комиссии таргетологов 1\s?500,00/);
@@ -464,7 +467,7 @@ try {
   success(paidTraffic);
   assert.equal(paidTraffic.location,'/traffic/monthly/?period='+targetPeriod);
   assert.equal((await post('admin','ad-paid',monthlyPaymentForm)).status,400);
-  assert.match(await get('ads-one','?tab=ads&period='+targetPeriod),/Комиссия выплачена · 1\s?500,00/);
+  assert.match(await get('ads-one','?tab=ads&period='+targetPeriod),/оплачено 1\s?500,00/);
   assert.equal((await post('admin','ad-report',{...ad,user:firstAdvertiser},adminMonthlyQuery)).status,400);
   change(state=>{
     const owner=state.users.find(user=>user.email==='ads-two@example.test').id;
@@ -1542,7 +1545,8 @@ try {
   assert.deepEqual(signedReissue.paid,reissue.paid);
   console.log('OK: authentication, roles, expenses, contractor payouts, and separate weekly and monthly traffic reports');
 } finally {
-  const {db}=await import('./store.mjs');
+  const {db,originalsDb}=await import('./store.mjs');
+  originalsDb().close();
   db.close();
   rmSync(directory,{recursive:true,force:true});
 }
