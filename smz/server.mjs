@@ -1444,7 +1444,7 @@ function handleCore(state,user,data,action,upload,verifiedCare=false) {
     return {location:'?tab=users'};
   }
   if(action==='gc-export') {
-    const error=requestGcExport(state,user,{from:get('from'),to:get('to'),kind:get('kind')});
+    const error=requestGcExport(state,user,{product:get('product')||undefined,from:get('from'),to:get('to'),kind:get('kind')});
     need(!error,error);
     return {location:'?tab=gc'};
   }

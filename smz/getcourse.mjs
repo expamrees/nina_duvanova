@@ -7,7 +7,11 @@ import {businessScope,analyticsAllowed,businessKinds,queueBusiness,queueBusiness
 import {analyticsMetadata,publishAnalytics} from './analytics-data.mjs';
 
 export const gcOffer='Здоровые стопы ЛАЙТ + 30 дней в клубе';
-const offerTag='tunnel-v2_zdst';
+export const gcProducts=[
+  {id:'healthy-feet',name:gcOffer,tag:'tunnel-v2_zdst'},
+  {id:'healthy-legs',name:'Лёгкие ноги без боли: ТКС протокол 15 минут',tag:'[БГН] Мини-курсы'}
+];
+export const gcProduct=({product='healthy-feet'})=>gcProducts.find(item=>item.id===product);
 const day=86400000;
 const wait=90000;
 const auditLimit=10000;
@@ -30,16 +34,17 @@ const owns=(user,job)=>gcAllowed(user)&&(user.role==='admin'||user.id===job.owne
 const jobAllowed=(user,job)=>businessScope(job)?analyticsAllowed(user):['club','club-history'].includes(job.scope)?clubAllowed(user):gcAllowed(user);
 const validDate=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 
-export function requestGcExport(state,user,{from,to,kind}) {
+export function requestGcExport(state,user,{from,to,kind,product='healthy-feet'}) {
   if(!gcAllowed(user)||!gcConfigured()) return 'Выгрузки GetCourse недоступны';
+  if(!gcProduct({product})) return 'Выберите продукт из списка';
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',dateStyle:'short'}).format();
   if(!['orders','paid'].includes(kind)||!validDate(from)||!validDate(to)||from>to||to>today||Date.parse(to)-Date.parse(from)>=31*day)
     return 'Выберите период до 31 дня, без будущих дат';
   const jobs=state.gcExports||=[];
-  if(jobs.some(job=>job.owner===user.id&&job.from===from&&job.to===to&&job.kind===kind&&['queued','polling'].includes(job.status))) return null;
+  if(jobs.some(job=>job.owner===user.id&&job.from===from&&job.to===to&&job.kind===kind&&gcProduct(job)?.id===product&&['queued','polling'].includes(job.status))) return null;
   if(jobs.filter(job=>job.owner===user.id&&['queued','polling'].includes(job.status)).length>=2||
     jobs.filter(job=>['queued','polling'].includes(job.status)).length>=12) return 'Слишком много активных выгрузок. Дождитесь готовности';
-  jobs.push({id:randomUUID(),owner:user.id,ownerName:user.name,from,to,kind,status:'queued',created:Date.now(),downloads:0});
+  jobs.push({id:randomUUID(),owner:user.id,ownerName:user.name,from,to,kind,product,status:'queued',created:Date.now(),downloads:0});
   return null;
 }
 
@@ -49,6 +54,8 @@ function csvCell(value) {
 }
 
 export function gcCsv(result,job,salt) {
+  const offer=gcProduct(job);
+  if(!offer) throw new Error('Unknown traffic product');
   const {fields,items}=result;
   if(!Array.isArray(fields)||!Array.isArray(items)) throw new Error('Unexpected export schema');
   const index=name=>fields.indexOf(name);
@@ -63,14 +70,14 @@ export function gcCsv(result,job,salt) {
   for(const row of items) {
     const get=name=>String(row[index(name)]??'').trim();
     const id=get('ID заказа');
-    if(!id||seen.has(id)||get('Состав заказа')!==gcOffer||!get('Теги предложений').split(',').map(value=>value.trim()).includes(offerTag)) continue;
+    if(!id||seen.has(id)||get('Состав заказа')!==offer.name||!get('Теги предложений').split(',').map(value=>value.trim()).includes(offer.tag)) continue;
     const date=get(job.kind==='paid'?'Дата оплаты':'Дата создания').slice(0,10);
     if(!validDate(date)||date<job.from||date>job.to) continue;
     if(job.kind==='paid'&&(!['да','1','true'].includes(get('Оплачен').toLowerCase())||!/^\d+(?:[.,]\d{1,2})?$/.test(get('Оплачено'))||Number(get('Оплачено').replace(',','.'))<=0)) continue;
     seen.add(id);
     const utm=tags.map((name,i)=>String(row[index('gc_system_deal_'+name)]??'').trim()||String(row[tagIndexes[i]]??'').trim());
     const amount=get('Оплачено');
-    lines.push([pseudonym('order',id),pseudonym('user',get('ID пользователя')),gcOffer,get('Дата создания'),get('Дата оплаты'),
+    lines.push([pseudonym('order',id),pseudonym('user',get('ID пользователя')),offer.name,get('Дата создания'),get('Дата оплаты'),
       get('Статус'),/^\d+(?:[.,]\d{1,2})?$/.test(amount)?amount.replace('.',','):'',...utm,utm.some(Boolean)?'Есть метки':'Без меток']);
   }
   return {bytes:Buffer.from('\uFEFF'+lines.map(row=>row.map(csvCell).join(';')).join('\r\n')+'\r\n'),rows:seen.size};
@@ -314,12 +321,12 @@ export function gcDownload(user,id) {
   if(!gcAllowed(user)) return null;
   return change(state=>{
     const job=(state.gcExports||[]).find(entry=>entry.id===id);
-    if(!job||businessScope(job)||['club','club-history'].includes(job.scope)||!owns(user,job)||job.status!=='ready'||job.expires<=Date.now()||!gcAllowed(state.users.find(person=>person.id===job.owner))) return null;
+    if(!job||!gcProduct(job)||businessScope(job)||['club','club-history'].includes(job.scope)||!owns(user,job)||job.status!=='ready'||job.expires<=Date.now()||!gcAllowed(state.users.find(person=>person.id===job.owner))) return null;
     const data=db.prepare('SELECT bytes FROM files WHERE id=?').get(id);
     if(!data) return null;
     job.downloads++;
     job.lastDownload=Date.now();
     job.lastDownloader=user.name;
-    return {name:'healthy-feet-'+job.kind+'-'+job.from+'_'+job.to+'.csv',bytes:Buffer.from(data.bytes)};
+    return {name:gcProduct(job).id+'-'+job.kind+'-'+job.from+'_'+job.to+'.csv',bytes:Buffer.from(data.bytes)};
   });
 }
