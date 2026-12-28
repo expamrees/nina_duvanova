@@ -7,7 +7,7 @@ import {analyticsDataset,analyticsMetadata} from './analytics-data.mjs';
 import {businessScope} from './analytics.mjs';
 import {clubPage} from './club-view.mjs';
 import {validClubMonth} from './club.mjs';
-import {gcAllowed,gcConfigured,gcOffer,gcPaused,gcWorkerStatus} from './getcourse.mjs';
+import {gcAllowed,gcConfigured,gcProducts,gcProduct,gcPaused,gcWorkerStatus} from './getcourse.mjs';
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
 import {payoutRows,batchKey,adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
@@ -1742,12 +1742,13 @@ function gcPage(state,user,query) {
   const statuses={queued:'В очереди',polling:'Формируется',ready:'Готово',failed:'Ошибка выгрузки',revoked:'Доступ отозван',expired:'Срок хранения истёк'};
   const jobs=(state.gcExports||[]).filter(job=>!businessScope(job)&&!['club','club-history'].includes(job.scope)&&(admin?(!selected||selected===job.owner):job.owner===user.id)).slice().reverse();
   const cells=jobs.map(job=>[
-    ...(admin?[esc(job.ownerName)]:[]),date(job.created),job.kind==='paid'?'Оплаченные заказы':'Все заказы',
+    ...(admin?[esc(job.ownerName)]:[]),date(job.created),esc(gcProduct(job)?.name??'Неизвестный продукт'),job.kind==='paid'?'Оплаченные заказы':'Все заказы',
     date(job.from)+' — '+date(job.to),statuses[job.status],esc(job.rows??'—'),job.lastDownload?date(job.lastDownload)+' · '+esc(job.lastDownloader):'—',
     job.status==='ready'&&job.expires>Date.now()&&gcAllowed(state.users.find(person=>person.id===job.owner))?getlink('Скачать CSV','gc-file/'+job.id):'—'
   ]);
   const week=previousWeek();
   const request=gcConfigured()?form('?tab=gc','gc-export',
+    select('Продукт','product',gcProducts.map(item=>[item.id,item.name]),gcProducts[0].id)+
     '<div class="grid">'+input('С','from','date',week,'required')+input('По','to','date',weekEnd(week),'required')+'</div>'+
     select('Тип данных','kind',[['orders','Все заказы · по дате создания'],['paid','Оплаченные заказы · по дате оплаты']],'orders'),'Сформировать'):
     '<p class="notice">Серверный ключ GetCourse ещё не настроен.</p>';
@@ -1761,9 +1762,9 @@ function gcPage(state,user,query) {
   const filter=admin?'<form class="row" method="get" action="'+route+'">'+hidden('tab','gc')+
     select('Подрядчик','owner',[['','Все'],...state.users.filter(person=>person.role==='admin'||person.advertiser).map(person=>[person.id,person.name])],selected)+
     button('Показать',true)+'</form>':'';
-  return '<h1>Выгрузки GetCourse</h1><p>'+esc(gcOffer)+'</p>'+
+  return '<h1>Выгрузки GetCourse</h1>'+
     block('Новая выгрузка',request+'<p class="muted">Файл появится в истории после обработки. Срок скачивания — 7 дней.</p>')+
-    block('История запросов',filter+table([...(admin?['Кто заказал']:[]),'Запрошено','Тип','Период','Статус','Строк','Последнее скачивание','Файл'],cells,'Выгрузок пока нет.',true))+access;
+    block('История запросов',filter+table([...(admin?['Кто заказал']:[]),'Запрошено','Продукт','Тип','Период','Статус','Строк','Последнее скачивание','Файл'],cells,'Выгрузок пока нет.',true))+access;
 }
 function dashboard(state,user) {
   const cards=services(user).filter(([title])=>title!=='Главная').map(([title,path])=>
