@@ -1631,10 +1631,10 @@ function adminHome(state,query,showPlan=false,viewer) {
         previousPayoutMonthDays(state),'required min="0" max="31" step="1"')+
       '<p class="muted">0 — сразу открывать новый месяц. Любой месяц можно выбрать вручную.</p>','Сохранить настройку'));
   const paidRows=rows.filter(entry=>entry.paid);
-  const commissionTable=(entries,empty)=>table(['Таргетолог','Комиссия к выплате','Статус','Отчёт и действия'],entries,empty,true);
+  const commissionTable=(entries,empty)=>table(['Таргетолог','Осталось / оплачено','Статус','Отчёт и действия'],entries,empty,true);
   const commissionRow=row=>[
     esc(state.users.find(person=>person.id===row.owner)?.name),money(row.remaining||row.paid),adPaymentStatus(row),
-    adPaidButton(row,period,'plan')+(row.report?details('Открыть отчёт','<p class="break">'+esc(row.report.description)+'</p>'):
+    adPaidButton(row,period,'plan')+(row.report?details('Открыть отчёт',reportDetail(row.report)):
       [...row.weeks].sort((a,b)=>a.period.localeCompare(b.period)).map(report=>
         getlink(date(report.period)+' — '+date(weekEnd(report.period)),'?tab=ads-week&period='+report.period)).join('<br>'))
   ];
@@ -1667,6 +1667,8 @@ function adminHome(state,query,showPlan=false,viewer) {
     }).join(''):'<p class="muted">За этот месяц личных расходов пока нет.</p>')+taxPlanPanel(state,viewer,period,query);
 }
 function adPaymentStatus(row) {
+  if(row.paid>row.commission)return 'Требует сверки · превышение '+money(row.paid-row.commission);
+  if(row.paid&&!row.remaining&&row.report&&!row.report.paid)return 'Выплачено по неделям';
   const status=row.remaining?(row.paid?'К доплате '+money(row.remaining):'Ожидает выплаты'):row.paid?'Выплачено':'К выплате 0 ₽';
   return status+(!row.report&&row.weeks.length?'<br><small>По недельным отчётам</small>':'');
 }
@@ -1701,38 +1703,74 @@ function adReportPeriod(query,tab,weekly,admin=false) {
     hidden('tab',tab)+input('Понедельник отчётной недели','period','date',period,'required max="'+last+'"')+
     button('Показать',true)+'</form>'};
 }
+const funnelTitle=id=>id==='healthy-feet'?'Здоровые стопы':id==='healthy-legs'?'Лёгкие ноги':id;
+const weeklyHint='Пока месячного отчёта нет, комиссия считается по неделям. После сдачи месяца учтём его итог и вычтем уже выплаченное.';
+const resultHeaders=['Бюджет','Комиссия',...adResultLabels];
+function metrics(r) {
+  if(!r)return resultHeaders.map(()=>'—');
+  const fee=r.commission===null?null:adCommission(r);
+  return [money(r.net),fee==null?'Общая':money(fee),...(fee==null?
+    ['—',r.payments,money(r.revenue),'—','—']:adResults(r))];
+}
+function reportDetail(report) {
+  const rows=(report.funnels||[]).map(r=>[esc(funnelTitle(r.id))+(r.active?'':' · Не работали'),...metrics(r)]);
+  rows.push([rows.length?'Итого':'Без разбивки',...metrics(report)]);
+  return table(['Воронка',...resultHeaders],rows,'',true)+
+    (report.funnels?.some(f=>f.commission===null)?'<p>Комиссия общая. Полные расходы и окупаемость рассчитаны только в итоге.</p>':'')+
+    (report.funnels||[]).filter(f=>f.comment).map(f=>'<p class="break"><b>'+esc(funnelTitle(f.id))+'</b> · '+esc(f.comment)+'</p>').join('')+
+    '<p class="break">'+esc(report.description)+'</p>'+adStamp(report);
+}
+function adStamp(report) {
+  return '<small>Сохранено '+(report.submitted?new Date(report.submitted).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'ранее')+
+    (report.submittedBy&&report.submittedBy!==report.owner?' · Внесено администратором':'')+'</small>';
+}
+function trafficSummary(rows) {
+  if(!rows.length)return '<p>Нет сданных отчётов по выбранному фильтру.</p>';
+  const total=k=>rows.every(r=>r[k]!=null)?rows.reduce((s,r)=>s+r[k],0):null;
+  const commission=rows.some(r=>r.commission===null)?null:rows.reduce((s,r)=>s+adCommission(r),0);
+  const sum={net:total('net'),payments:total('payments'),revenue:total('revenue'),commission};
+  return '<h3>Итого по отчётам · '+rows.length+'</h3>'+table(resultHeaders,[metrics(sum)],'',true)+
+    (commission===null?'<p>Есть общая комиссия без распределения. Полные расходы и ROI смотрите в разделе «Все воронки».</p>':'');
+}
 function targetAdmin(state,query,draft) {
   const weekly=query.get('tab')!=='ads-month'&&query.get('reportType')!=='month'&&!/^\d{4}-\d{2}$/.test(query.get('period')||'');
   const tab=weekly?'ads-week':'ads-month';
   const {period,html,label}=adReportPeriod(query,tab,weekly,true);
-  const reports=((weekly?state.adWeeklyReports:state.adReports)||[]).filter(report=>report.period===period);
+  const reports=((weekly?state.adWeeklyReports:state.adReports)||[]).filter(r=>r.period===period);
   const commissions=new Map(weekly?[]:trafficCommissionPlan(state,period).map(row=>[row.owner,row]));
-  const people=state.users.filter(person=>person.role==='staff'&&(person.advertiser||commissions.has(person.id)||reports.some(report=>report.owner===person.id)));
-  const selected=people.find(person=>person.id===query.get('reportOwner'));
-  const selectedReport=reports.find(report=>report.owner===selected?.id);
-  const baseQuery='?tab='+tab+'&period='+period;
-  const editQuery=person=>baseQuery+'&reportOwner='+encodeURIComponent(person.id);
-  const editor=selected&&!selectedReport?.paid?block('Отчёт · '+selected.name,
-    '<p class="muted">'+esc(label)+'</p>'+adReportForm(weekly,period,editQuery(selected),selectedReport,
-      draft?.reportOwner===selected.id&&draft?.period===period&&draft.weekly===weekly?draft:undefined,selected.id)+
-    '<p>'+getlink('Закрыть форму',baseQuery)+'</p>'):'';
-  const rows=people.map(person=>{
-    const report=reports.find(entry=>entry.owner===person.id);
-    const commission=commissions.get(person.id);
-    const enteredByAdmin=report?.submittedBy&&report.submittedBy!==person.id;
-    return [getlink(person.name,'?tab=people&person='+person.id+'&from=target'),report?money(report.net):'—',commission?money(commission.remaining||commission.paid):report?money(adCommission(report)):'—',
-      ...(report?adResults(report):adResultLabels.map(()=>'—')),
-      (commission?adPaymentStatus(commission):report?'Отчёт сохранён':'Отчёт не отправлен')+
-        (enteredByAdmin?'<br><small>Внесено администратором</small>':''),
-      adPaidButton(commission,period,'ads-month')+(report?details('Открыть отчёт','<p class="break">'+esc(report.description)+'</p>'):'')+
-        (report?.paid?'':getlink(report?'Редактировать отчёт':'Внести отчёт',editQuery(person)))];
-  });
+  const people=state.users.filter(p=>p.role==='staff'&&(p.advertiser||commissions.has(p.id)||reports.some(r=>r.owner===p.id)));
+  const filters=[['','Все воронки'],...gcProducts.map(p=>[p.id,funnelTitle(p.id)]),['legacy','Без разбивки']];
+  const filter=filters.find(([k])=>k===query.get('funnel'))?.[0]||'';
+  const base='?tab='+tab+'&period='+period;
+  const list=base+(filter?'&funnel='+filter:'');
+  const links='<nav class="ad-filters">'+filters.map(([k,title])=>k===filter?'<strong>'+title+'</strong>':getlink(title,base+(k?'&funnel='+k:''))).join('')+'</nav>';
+  const edit=p=>list+'&reportOwner='+encodeURIComponent(p.id);
+  const selected=people.find(p=>p.id===query.get('reportOwner'));
+  const current=reports.find(r=>r.owner===selected?.id);
+  const editor=selected&&!current?.paid?block('Отчёт · '+selected.name,
+    '<p>'+esc(label)+' · обе воронки</p>'+adReportForm(state,weekly,period,edit(selected),current,
+      draft?.reportOwner===selected.id&&draft.period===period&&draft.weekly===weekly?draft:undefined,selected.id,selected.id)+
+    '<p>'+getlink('Закрыть форму',list)+'</p>'):'';
+  const included=[],rows=[];
+  for(const person of people) {
+    const report=reports.find(r=>r.owner===person.id);
+    const allocation=commissions.get(person.id);
+    const row=!filter?report:filter==='legacy'?(!report?.funnels?report:null):report?.funnels?.find(f=>f.id===filter);
+    if(filter&&!row)continue;
+    if(row)included.push(row);
+    const status=!report?'Не сдан':!report.funnels?'Без разбивки':row?.active===false||!report.funnels.some(f=>f.active)?'Не работали':'Сдан';
+    const payment=!filter&&allocation?'<br>'+adPaymentStatus(allocation)+
+      (allocation.remaining?'<br>К выплате за месяц '+money(allocation.remaining)+adPaidButton(allocation,period,'ads-month'):''):'';
+    rows.push([getlink(person.name,'?tab=people&person='+person.id+'&from=target'),...metrics(row),
+      status+(report?'<br>'+adStamp(report):'')+payment,
+      (report?details('Открыть отчёт · по воронкам',reportDetail(report)):'')+
+      (report?.paid?'':getlink(report?'Редактировать отчёт':'Внести отчёт',edit(person)))]);
+  }
   return '<h1>Таргет</h1><div class="row">'+getlink('Еженедельные отчёты','?tab=ads-week')+
     getlink('Ежемесячные отчёты','?tab=ads-month')+getlink('Выгрузки GetCourse','?tab=gc')+
     '<a class="button" href="/smz/?tab=people&amp;from=target">Добавить подрядчика</a></div>'+html+editor+
-    block((weekly?'Неделя ':'Месяц ')+label,
-      (weekly?'<p class="muted">Недельные комиссии используются для сверки.</p>':'')+
-      table(['Подрядчик','Рекламный бюджет',weekly?'Комиссия за неделю':'Комиссия к выплате',...adResultLabels,'Статус','Отчёт'],rows,'Подрядчиков пока нет.',true))+
+    block((weekly?'Неделя ':'Месяц ')+label,links+(weekly?'<p class="muted">'+weeklyHint+'</p>':'')+
+      trafficSummary(included)+table(['Подрядчик',...resultHeaders,'Статус','Отчёт'],rows,'Нет данных по фильтру.',true))+
     (weekly?'':'<p>'+getlink('Открыть план выплат','?tab=plan&period='+period)+'</p>');
 }
 function gcPage(state,user,query) {
@@ -1793,30 +1831,60 @@ function settingsPage(state,user,tab) {
       'Сохранить',hidden('user',person.id))
   ]),'Пользователей пока нет.',true);
 }
-function adReportForm(weekly,period,query,record,attempted,owner='') {
-  const amount=(key,value)=>attempted?.[key]??(value==null?'':value/100);
+function adReportForm(state,weekly,period,query,record,attempted,owner,adminOwner='') {
+  const values=attempted?.fields||{};
+  const feeMode=values.feeMode??record?.feeMode??'split';
+  const revision=String(record?.revision??(record?'legacy':'new'));
+  const legacy=record&&!record.funnels;
+  const weeks=weekly?[]:(state.adWeeklyReports||[]).filter(r=>r.owner===owner&&r.period.startsWith(period+'-'));
+  const weekTotal=weeks.reduce((n,r)=>n+adCommission(r),0);
+  const crossing=weeks.some(r=>!weekEnd(r.period).startsWith(period+'-'));
+  const paid=weekly?0:trafficCommissionPlan(state,period).find(r=>r.owner===owner)?.paid||0;
+  const cards=gcProducts.map(p=>{
+    const f=record?.funnels?.find(r=>r.id===p.id);
+    const prefix=p.id+'.';
+    const value=(k,v='')=>values[prefix+k]??v;
+    const cash=k=>value(k,f?.active&&f[k]!=null?f[k]/100:'');
+    const activity=value('activity',f?(f.active?'on':'off'):'');
+    return '<fieldset data-funnel="'+p.id+'"><legend>'+esc(funnelTitle(p.id))+'</legend><small>'+esc(p.name)+'</small>'+
+      select('Активность',prefix+'activity',[['','Выберите вариант'],['on','Была реклама или оплаты'],['off','Не работали']],activity)+
+      '<div data-ad-inputs><div class="grid">'+
+      rublesField('Бюджет без комиссии, ₽',prefix+'net',cash('net'))+
+      rublesField('Комиссия, ₽',prefix+'commission',feeMode==='split'?cash('commission'):'')+
+      input('Количество оплат',prefix+'payments','number',value('payments',f?.active?f.payments:''),'required min="0" max="999999999" step="1"')+
+      rublesField('Выручка, ₽',prefix+'revenue',cash('revenue'))+'</div>'+
+      area('Комментарий к воронке · по желанию',prefix+'comment',value('comment',f?.comment),'maxlength="1000"')+'</div>'+
+      '<output></output></fieldset>';
+  }).join('');
+  const compare=weekly?'':'<p>Комиссия по неделям этого месяца · '+money(weekTotal)+'<br>Уже оплачено · '+money(paid)+'</p>'+
+    (crossing?'<p>Переходящая неделя относится к месяцу понедельника. За месяц укажите фактические календарные итоги.</p>':'');
+  const previous=legacy?details('Прежний отчёт без разбивки',reportDetail(record))+
+    check('Разбить по воронкам и заменить прежний итог после сверки','convert',values.convert==='on',true):'';
+  const metadata=hidden('period',period)+hidden('reportFormat','2')+hidden('revision',values.revision??revision)+(adminOwner?hidden('user',adminOwner):'');
   return form(query,weekly?'ad-weekly-report':'ad-report',
-      area('Отчёт в свободной форме','description',attempted?.description??record?.description,'required maxlength="7000"')+
-      '<div class="grid">'+rublesField('Расходы на рекламу без комиссии, ₽','net',amount('net',record?.net))+
-      rublesField((owner?'Комиссия подрядчика':'Ваша комиссия')+' за '+(weekly?'неделю':'месяц')+', ₽','commission',amount('commission',record?adCommission(record):null))+
-      input('Количество полученных оплат','payments','number',attempted?.payments??record?.payments??'','required min="0" max="999999999" step="1"')+
-      rublesField('Выручка с трафика, ₽','revenue',amount('revenue',record?.revenue))+'</div>'+
-      '<p class="muted">'+(weekly?(owner?'Недельная комиссия нужна для сверки.':'Заполняйте в понедельник за прошедшую неделю. Сумма нужна для сверки.'):'Укажите итоговую комиссию за весь месяц. Эта сумма попадёт в план выплат.')+'</p>',
-      owner?'Сохранить отчёт':record?'Обновить отчёт':'Отправить отчёт',hidden('period',period)+(owner?hidden('user',owner):''));
+    '<div data-ad-form data-weeks="'+(weekly?'':weekTotal)+'" data-paid="'+paid+'">'+
+    '<p>Учитывайте только результаты своей команды. В выгрузке есть заказы других команд. Не дублируйте оплаты без UTM.</p>'+
+    previous+select('Как указать комиссию','feeMode',[['split','Отдельно по воронкам'],['shared','Одна комиссия за весь период']],feeMode)+
+    '<div class="ad-cards">'+cards+'</div>'+
+    rublesField('Общая комиссия, ₽','sharedFee',values.sharedFee??(record?.feeMode==='shared'?record.commission/100:''))+
+    area('Общий отчёт за период','description',attempted?.description??record?.description,'required maxlength="7000"')+
+    '<p class="muted">'+(weekly?weeklyHint:'В план выплат попадёт только комиссия за месяц за вычетом уже оплаченного.')+'</p>'+
+    compare+'<div class="ad-total"><strong>Итого за период</strong><output aria-live="polite"></output></div>'+
+    '<p data-ad-error role="alert"></p></div>',
+    adminOwner?'Сохранить отчёт':record?'Обновить отчёт':'Отправить отчёт',metadata);
 }
 function advertisingPage(state,user,query,weekly,draft) {
   const tab=weekly?'ads-week':'ads-month';
   const {period,html,label}=adReportPeriod(query,tab,weekly);
-  const record=((weekly?state.adWeeklyReports:state.adReports)||[]).find(report=>report.owner===user.id&&report.period===period);
-  const paid=weekly?0:trafficCommissionPlan(state,period).find(row=>row.owner===user.id)?.paid;
+  const record=((weekly?state.adWeeklyReports:state.adReports)||[]).find(r=>r.owner===user.id&&r.period===period);
+  const allocation=weekly?null:trafficCommissionPlan(state,period).find(r=>r.owner===user.id);
   const attempted=draft?.period===period&&draft.weekly===weekly?draft:undefined;
-  const entry=record?.paid?'<p class="break">'+esc(record.description)+'</p>':
-    adReportForm(weekly,period,'?tab='+tab+'&period='+period,record,attempted);
+  const title=label||new Date(period+'-01T00:00:00Z').toLocaleDateString('ru-RU',{year:'numeric',month:'long',timeZone:'Europe/Moscow'});
   return '<h1>'+adReportTitle(weekly)+'</h1>'+html+
-    (paid?'<p class="notice">Комиссия выплачена · '+money(paid)+'</p>':'')+
-    (record&&!record.paid&&!attempted?'<p class="notice">Отчёт отправлен · комиссия '+money(adCommission(record))+'</p>':'')+
-    block('Отчёт за '+(label||period),entry)+
-    (record?block('Результаты рекламы',table(adResultLabels,[adResults(record)],'',true)):'');
+    (allocation?'<p class="notice">'+adPaymentStatus(allocation)+(allocation.paid?' · оплачено '+money(allocation.paid):'')+'</p>':'')+
+    (record&&!attempted?'<p class="notice">Отчёт за '+esc(title)+' сохранён · комиссия '+money(adCommission(record))+'<br>'+adStamp(record)+'</p>':'')+
+    (record?.paid?'':block('Отчёт за '+title,adReportForm(state,weekly,period,'?tab='+tab+'&period='+period,record,attempted,user.id)))+
+    (record?block('Сохранённые результаты рекламы',reportDetail(record)):'');
 }
 function adminStatuses(state,user,query) {
   const {period,html}=monthPicker(query,'alerts');
@@ -2043,7 +2111,7 @@ export function render(state,user,query,message,preview=false,trafficDraft,servi
     '<main>'+navigation+(message?'<p class="notice" role="status">'+esc(message)+'</p>':'')+html+'</main>'+(user&&!user.testRun?'</div>':'')+
     (servicePage?.script?'<script defer src="'+esc(servicePage.script)+'"></script>':'')+
     (html.includes('data-vault-batch')||html.includes('data-contract-boundary')||html.includes('data-service-components')||html.includes('data-payment-pricing')||html.includes('data-work-period')||
-      html.includes('data-payout-document-dates')?'<script defer src="/smz/service-components.js"></script>':'')+'</body></html>';
+      html.includes('data-ad-form')||html.includes('data-payout-document-dates')?'<script defer src="/smz/service-components.js"></script>':'')+'</body></html>';
 }
 
 function originalsPage(state,q){

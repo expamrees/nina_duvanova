@@ -13,7 +13,7 @@ import {adCommission,validReportWeek,trafficCommissionPlan} from './store.mjs';
 import {payoutRows,batchKey,paymentPlanAmount,signedRegistryFilters,signedRegistry,canManageTaxPlan,refundableExpenses} from './payment-plan.mjs';
 import {render,renderExpertPayout,renderExpertDocuments,renderTestRun} from './view.mjs';
 import {sync,queueEnabled} from './yougile.mjs';
-import {gcDownload,requestGcExport,gcConfigured} from './getcourse.mjs';
+import {gcDownload,requestGcExport,gcConfigured,gcProducts} from './getcourse.mjs';
 import {allowedTab,canFinance,canTraffic,canAnalytics,canTranscribe,canonical,launchPath,panelLinks,panelPath,panelQuery,safeReturnTo,services} from './panel.mjs';
 import {audienceManager,canViewLaunch,launchById,launchData,LaunchError,launchMember,launchOwner,updateLaunch,updateLaunchCatalog} from './launches.mjs';
 import {catalogMarkup,launchLocation,launchMarkup,warningMarkup} from './launches-view.mjs';
@@ -258,6 +258,46 @@ const money = value => {
   need(/^\d{1,10}(\.\d{1,2})?$/.test(normalized),'Укажите корректную сумму');
   return Math.round(Number(normalized)*100);
 };
+// One report per owner/period. Product totals are computed here, never trusted from the form.
+function trafficFields(data,description) {
+  const keys=['activity','net','payments','revenue','commission','comment'];
+  const names=new Set(gcProducts.flatMap(p=>keys.map(k=>p.id+'.'+k)));
+  for(const name of data.keys()) {
+    if(name.includes('.')) need(names.has(name),'Неизвестная воронка или поле отчёта');
+    need(data.getAll(name).length===1,'Повтор поля в отчёте. Обновите страницу');
+  }
+  const value=name=>String(data.get(name)??'').trim();
+  const mode=value('feeMode');
+  need(['split','shared'].includes(mode),'Выберите способ расчёта комиссии');
+  const funnels=gcProducts.map(({id,name})=>{
+    const field=k=>value(id+'.'+k);
+    const label=name+' — ';
+    const activity=field('activity');
+    need(['on','off'].includes(activity),label+'отметьте, была ли активность');
+    if(activity==='off'){
+      need(keys.slice(1).every(k=>!field(k)),label+'очистите поля или укажите активность');
+      return {id,active:false,net:0,commission:0,payments:0,revenue:0,comment:''};
+    }
+    const net=trafficMoney(field('net'),label+'бюджет');
+    need(/^\d{1,9}$/.test(field('payments')),label+'укажите целое количество оплат от 0 до 999 999 999');
+    const payments=Number(field('payments')),revenue=trafficMoney(field('revenue'),label+'выручка');
+    need(payments>0||revenue===0,label+'при нуле оплат укажите нулевую выручку');
+    need(mode==='split'||!field('commission'),label+'уберите отдельную комиссию');
+    const commission=mode==='split'?trafficMoney(field('commission'),label+'комиссия'):null;
+    need(field('comment').length<=1000,label+'сократите комментарий до 1 000 знаков');
+    return {id,active:true,net,payments,revenue,commission,comment:field('comment')};
+  });
+  const active=funnels.filter(f=>f.active);
+  const sum=k=>funnels.reduce((s,f)=>s+f[k],0);
+  const shared=mode==='shared'&&active.length>0;
+  need(shared||!value('sharedFee'),'Уберите общую комиссию за период');
+  const commission=shared?trafficMoney(value('sharedFee'),'Общая комиссия'):sum('commission');
+  if(shared&&active.length===1) active[0].commission=commission;
+  const net=sum('net'),payments=sum('payments'),revenue=sum('revenue');
+  need(Math.max(net,commission,revenue)<=999999999999&&payments<=999999999,'Проверьте суммы и количество оплат в итогах');
+  return {format:2,description,net,payments,revenue,commission,feeMode:mode,funnels};
+}
+
 function trafficMoney(value,label) {
   const amount=value.replace(/[ \u00a0\u202f]?₽$/,'');
   const normalized=amount.replace(/[ \u00a0\u202f]/g,'');
@@ -1498,18 +1538,20 @@ function handleCore(state,user,data,action,upload,verifiedCare=false) {
     const report=reports.find(entry=>entry.owner===owner?.id&&entry.period===period);
     need(owner?.role==='staff'&&(owner.advertiser||(admin&&report)),
       admin?'Выберите подрядчика по трафику':'Отчёты по рекламе доступны таргетологам');
-    const description=get('description',7000);
-    need(description,'Заполните поле «Отчёт в свободной форме»');
-    const net=trafficMoney(get('net'),'Расходы на рекламу без комиссии');
-    const commission=trafficMoney(get('commission'),'Ваша комиссия');
-    const count=get('payments');
-    need(/^\d{1,9}$/.test(count),'Укажите целое количество оплат от нуля');
-    const payments=Number(count), revenue=trafficMoney(get('revenue'),'Выручка с трафика');
-    need(payments>0||revenue===0,'При нуле оплат укажите нулевую выручку');
+    need(admin||!get('user')||get('user')===user.id,'Можно отправить только свой отчёт');
     need(!report?.paid,'Оплаченный отчёт уже закрыт');
-    const fields={description,net,commission,payments,revenue,submitted:stamp(),submittedBy:user.id};
-    if(report) Object.assign(report,fields);
-    else reports.push({id:id(),owner:owner.id,period,...fields});
+    need(get('reportFormat')==='2','Форма обновилась. Откройте отчёт заново и проверьте разбивку по воронкам');
+    need(get('revision')===String(report?.revision??(report?'legacy':'new')),
+      'Отчёт изменился. Откройте его в новой вкладке и сверьте сохранённые цифры с вашим вводом');
+    need(!report||report.funnels||get('convert')==='on','Подтвердите разбивку прежнего отчёта по воронкам');
+    const description=get('description',7001);
+    need(description&&description.length<=7000,'Заполните общий отчёт, до 7 000 знаков');
+    const fields={...trafficFields(data,description),submitted:stamp(),submittedBy:user.id,revision:(report?.revision??0)+1};
+    if(report) {
+      const {history=[],...previous}=report;
+      report.history=[...history,previous];
+      Object.assign(report,fields);
+    } else reports.push({id:id(),owner:owner.id,period,...fields});
     return {location:'?tab='+(weekly?'ads-week':'ads-month')+'&period='+period};
   }
   if(action==='expense-reimbursement') {
@@ -2778,7 +2820,7 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
     const requestArea=requestedUrl.pathname==='/requests'||requestedUrl.pathname.startsWith('/requests/');
     const csrf=digest('requests-form|'+token);
     const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
-    if(isLaunch||isTranscriber||['/finance/','/finance/documents/','/smz/'].includes(requestedUrl.pathname)) headers['Content-Security-Policy']+="; connect-src 'self'";
+    if(isLaunch||isTranscriber||['/traffic/','/traffic/weekly/','/traffic/monthly/','/finance/','/finance/documents/','/smz/'].includes(requestedUrl.pathname)) headers['Content-Security-Policy']+="; connect-src 'self'";
     const currentSession=sessionFor(read(),token);
     if(currentSession&&currentSession.expires<Date.now()+364*86400000) {
       change(state=>{const session=sessionFor(state,token);if(session)session.expires=Date.now()+365*86400000;});
@@ -3270,8 +3312,8 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
             owner:user.id,reportOwner:user.role==='admin'?text(data,'user'):user.id,
             weekly:action==='ad-weekly-report',period:text(data,'period',10),
             description:String(data.get('description')||'').slice(0,7000),
-            net:text(data,'net',40),commission:text(data,'commission',40),
-            payments:text(data,'payments',20),revenue:text(data,'revenue',40)
+            fields:Object.fromEntries([...data.entries()].filter(([k])=>k.includes('.')||['revision','convert','feeMode','sharedFee'].includes(k))
+              .map(([k,v])=>[k,String(v).slice(0,1000)]))
           };
         }
         if(action==='start-preview') {
@@ -3320,7 +3362,7 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
         if(res.headersSent)return res.destroy();
         return requestsError(error instanceof Rejection?error.message:'Сервис заявок временно недоступен. Повторите отправку из формы с тем же номером.',error instanceof Rejection?400:502);
       }
-      if(error instanceof Rejection&&req.headers['x-plan-action']==='1')return reply(400,error.message,'text/plain; charset=utf-8');
+      if(error instanceof Rejection&&(req.headers['x-plan-action']==='1'||(trafficReport&&req.headers['x-traffic-form']==='1')))return reply(400,error.message,'text/plain; charset=utf-8');
       if(error instanceof Rejection) return page(url.search,error.message,400);
       console.error('Request failed:',error.code || error.name);
       return reply(500,'Ошибка сервиса','text/plain; charset=utf-8');

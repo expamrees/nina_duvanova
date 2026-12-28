@@ -479,3 +479,19 @@ form:has([data-payment-breakdown]) button:disabled{opacity:.55;cursor:default}
 .pay-board fieldset{min-width:0}
 @media(max-width:850px){.pay-line{grid-template-columns:1fr 1fr}.pay-board summary strong{display:block;float:none}.pay-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:550px){.pay-line{grid-template-columns:1fr;gap:6px}.pay-metrics button{padding:10px}.pay-metrics button:last-child{grid-column:1/-1}.pay-board small{font-size:14px}}
+
+/* Reports by traffic funnel */
+.ad-filters{display:flex;flex-wrap:wrap;gap:.45rem;margin:1rem 0}
+.ad-filters>*{border-radius:8px;padding:.5rem .8rem;background:#edf2fa;text-decoration:none}
+.ad-filters strong{background:#203852;color:#fff}
+[data-ad-form] [hidden]{display:none!important}
+.ad-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:16px;margin:18px 0}
+.ad-cards fieldset{margin:0;min-width:0;border:1px solid #e1bb69;border-radius:12px;padding:16px;background:#fffbef}
+.ad-cards [data-ready=true]{border-color:#9fcab4;background:#f4faf6}
+.ad-cards legend{font-weight:700;font-size:1.12rem;padding:0 6px}
+.ad-cards label{margin:12px 0 0}
+.ad-cards .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr))}
+.ad-cards textarea{min-height:75px}
+[data-ad-form] output{display:block;white-space:pre-line;font-size:.94rem;line-height:1.65;margin-top:.6rem}
+[data-ad-form] [role=alert]:not(:empty){background:#fff1f0;color:#912222;padding:12px;border-radius:8px}
+.ad-total{padding:14px 18px;background:#edf3fe;color:#19395b;border-radius:12px;margin:12px 0}

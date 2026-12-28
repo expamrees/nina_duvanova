@@ -261,3 +261,104 @@ for(const form of document.querySelectorAll('[data-vault-batch]')){
     finally{button.disabled=false;input.disabled=false}
   });
 }
+
+for(const box of document.querySelectorAll('[data-ad-form]')){
+  const form=box.closest('form'),field=name=>form.elements.namedItem(name);
+  const mode=field('feeMode'),shared=field('sharedFee'),cards=[...box.querySelectorAll('[data-funnel]')];
+  const submit=form.querySelector('button:not([type=button])'),error=box.querySelector('[data-ad-error]');
+  const total=box.querySelector('.ad-total output');
+  let dirty=false,sending=false,lastMode=mode.value;
+  const rub=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(n/100);
+  function show(input,visible){
+    input.disabled=!visible;
+    input.closest('label').hidden=!visible;
+  }
+  function amount(input){
+    const value=input.value.trim().replace(/\s?₽$/,'');
+    const number=value.replace(/\s/g,'').replace(',','.');
+    const ok=/^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[,.]\d{1,2})?$/.test(value)&&/^\d{1,10}(\.\d{1,2})?$/.test(number);
+    input.setCustomValidity(!ok&&value?'Укажите сумму от 0 ₽, например 12 500,50':'');
+    return ok?Math.round(Number(number)*100):0;
+  }
+  function results(budget,fee,n,revenue){
+    const base='Бюджет '+rub(budget)+' · Оплат '+n+' · Выручка '+rub(revenue);
+    if(fee===null)return base+' · Комиссия общая';
+    const cost=budget+fee;
+    return base+'\nКомиссия '+rub(fee)+' · Расходы '+rub(cost)+
+      '\nСтоимость оплаты '+(n?rub(cost/n):'—')+' · ROI '+(cost?((revenue-cost)*100/cost).toLocaleString('ru-RU',{maximumFractionDigits:1})+' %':'—');
+  }
+  const reset=(inputs,question)=>{
+    if(inputs.some(el=>el.value!=='')&&!confirm(question))return false;
+    for(const input of inputs)input.value='';
+    return true;
+  };
+  function update(){
+    const active=cards.filter(c=>field(c.dataset.funnel+'.activity').value==='on');
+    const common=mode.value==='shared';
+    show(shared,common&&active.length>0);
+    let net=0,fee=shared.disabled?0:amount(shared),count=0,revenue=0;
+    for(const card of cards){
+      const get=k=>field(card.dataset.funnel+'.'+k);
+      const activity=get('activity'),enabled=active.includes(card),group=card.querySelector('[data-ad-inputs]');
+      activity.required=true;
+      group.hidden=!enabled;
+      for(const input of group.querySelectorAll('input,textarea'))input.disabled=!enabled;
+      show(get('commission'),enabled&&!common);
+      const out=card.querySelector('output');
+      if(!enabled){
+        out.textContent=activity.value?'Не работали':'Укажите активность';
+        card.dataset.ready=String(Boolean(activity.value));
+        continue;
+      }
+      const budget=amount(get('net')),income=amount(get('revenue')),n=Number(get('payments').value)||0;
+      const commission=common?(active.length===1?fee:null):amount(get('commission'));
+      get('revenue').setCustomValidity(income&&!n?'При нуле оплат укажите нулевую выручку':'');
+      net+=budget;count+=n;revenue+=income;if(!common)fee+=commission;
+      const missing=group.querySelector(':invalid');
+      card.dataset.ready=String(!missing);
+      out.textContent=(missing?'Проверьте поле «'+missing.closest('label').firstChild.textContent+'»\n':'')+results(budget,commission,n,income);
+    }
+    const note=box.dataset.weeks===''?'':'\nРазница с неделями '+rub(fee-Number(box.dataset.weeks))+
+      (fee<Number(box.dataset.paid)?' · Превышение выплаты '+rub(Number(box.dataset.paid)-fee)+' · Требует сверки':' · К доплате '+rub(fee-Number(box.dataset.paid)));
+    total.textContent=results(net,fee,count,revenue)+note;
+  }
+  for(const card of cards){
+    const activity=field(card.dataset.funnel+'.activity');
+    let before=activity.value;
+    activity.addEventListener('change',()=>{
+      const clear=[...card.querySelectorAll('input,textarea')];
+      const lastActive=!cards.some(c=>c!==card&&field(c.dataset.funnel+'.activity').value==='on');
+      if(lastActive&&mode.value==='shared')clear.push(shared);
+      if(before==='on'&&activity.value!=='on'&&!reset(clear,lastActive&&mode.value==='shared'?'Очистить показатели и общую комиссию?':'Очистить показатели этой воронки?'))activity.value=before;
+      before=activity.value;
+    });
+  }
+  mode.addEventListener('change',()=>{
+    if(!reset([shared,...cards.map(c=>field(c.dataset.funnel+'.commission'))],'При смене режима суммы комиссии очистятся. Продолжить?'))mode.value=lastMode;
+    lastMode=mode.value;
+  });
+  box.addEventListener('input',e=>{dirty=true;if(e.target.tagName!=='SELECT')update()});
+  box.addEventListener('change',()=>{dirty=true;update()});
+  window.addEventListener('beforeunload',event=>{
+    if(dirty){event.preventDefault();event.returnValue=''}
+  });
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(sending)return;
+    update();
+    if(!form.reportValidity())return;
+    if(field('convert')&&!confirm('Заменить прежние показатели итогом двух воронок?\n'+total.textContent))return;
+    sending=true;submit.disabled=true;error.textContent='';
+    try{
+      const response=await fetch(form.getAttribute('action'),{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{'X-Traffic-Form':'1'},signal:AbortSignal.timeout(30000)});
+      if(!response.ok||!response.redirected){
+        error.textContent=response.status===400?await response.text():'Сохранение не подтверждено. Проверьте вход и откройте отчёт в новой вкладке для сверки.';
+        return;
+      }
+      dirty=false;location.assign(response.url);
+    }catch{
+      error.textContent='Связь прервалась. Введённые данные остались на странице. Проверьте отчёт в новой вкладке перед повторной отправкой.';
+    }finally{sending=false;submit.disabled=false}
+  });
+  update();
+}
