@@ -82,8 +82,8 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal(submitted.status,303);
     const firstCookie=submitted.headers['Set-Cookie'].split(';')[0];
     const receipt=await request(submitted.headers.Location,undefined,firstCookie);
-    assert.match(receipt.html,/Заявка отправлена/);
-    assert.doesNotMatch(receipt.html,/договор|accountDigits/i);
+    assert.match(receipt.html,/Заявка сохранена/);
+    assert.doesNotMatch(receipt.html,/ПЭ-1/);
     assert.equal((await request(submitted.headers.Location)).status,404);
     const duplicate=await request(link,[...fields,...matching]);
     assert.equal(duplicate.headers.Location,link+'?sent=1');
@@ -107,6 +107,15 @@ test('expert profile matching, submission, review and payment',async()=>{
     const secondSubmission=await request(link,[...secondFields,...secondNames,['selection',secondOption.selection]]);
     assert.equal(secondSubmission.status,303);
     const secondCookie=secondSubmission.headers['Set-Cookie'].split(';')[0];
+    // Simulate an existing, complete application during a rolling upgrade.
+    const {prepareExistingActs}=await import('./server.mjs');
+    change(state=>{delete state.expertPayouts.find(e=>e.owner===secondExpert.id).submission.editor});
+    const before=read();
+    assert.equal(prepareExistingActs().eligible,1);
+    assert.deepEqual(read(),before);
+    assert.equal(prepareExistingActs(false).created,1);
+    assert.equal(prepareExistingActs(false).created,0);
+    assert.deepEqual(read().cases,before.cases);
     const secondApplication=read().expertPayouts.find(entry=>entry.owner===secondExpert.id);
     const multipart=(fields,bytes)=>{
       const form=new FormData();
@@ -120,12 +129,7 @@ test('expert profile matching, submission, review and payment',async()=>{
       assert.equal((await request(page)).status,404);
       assert.equal((await request(page,undefined,otherSession)).status,404);
       assert.equal((await request(plan,{...planFields,action:'expert-prepare',purpose:'Образец'},cookie)).status,400);
-      const {expertContractKey}=await import('./payment-documents.mjs');
-      const issue={...planFields,action:'expert-create-act',contract:expertContractKey(terms)};
-      await request(plan,issue);
-      assert.ok(!read().expertPayouts.find(e=>e.id===entry.id).submission.document);
-      assert.equal((await request(plan,issue,cookie)).status,303);
-      assert.equal((await request(plan,issue,cookie)).status,400);
+      assert.equal(!!entry.submission.document,!returnOnce);
       assert.equal((await request(page+'draft/',undefined,session)).status,404);
       const proof={action:'confirm-contract',contractNumber:terms.number,contractDate:terms.contractDate,accountDigits:terms.account.slice(-4)};
       const gated=await request(page,undefined,session);
@@ -136,7 +140,16 @@ test('expert profile matching, submission, review and payment',async()=>{
       const preview=await request(page,undefined,session);
       const contract=preview.html.match(/<select name="contract"><option value="([a-f0-9]+)"/)?.[1];
       assert.ok(contract);
-      const params=[...positions,['action','generate'],['contract',contract],['orderDate','2025-01-15'],['actDate','2025-01-20']];
+      let revision=preview.html.match(/name="revision" value="([^"]+)"/)[1];
+      if(returnOnce){
+        const edits=positions.map(([k,v])=>[k,k==='rate'&&v==='500'?'600':v]);
+        const save=await request(page,[...edits,['revision',revision],['action','save-draft'],['contract',contract]],session);
+        assert.equal(save.status,200,save.html);
+        assert.equal(read().expertPayouts.find(e=>e.id===entry.id).submission.amount,360100);
+        assert.equal((await request(page,[...positions,['revision',revision],['action','generate'],['contract',contract]],session)).status,400);
+        revision=JSON.parse(save.html).revision;
+      }
+      const params=[...positions,['revision',revision],['action','generate'],['contract',contract],['orderDate','2025-01-15'],['actDate','2025-01-20']];
       assert.equal((await request(page,params,session)).status,303);
       const current=()=>read().expertPayouts.find(item=>item.id===entry.id).submission;
       assert.equal(current().document.kind,'expertAct');
@@ -159,17 +172,35 @@ test('expert profile matching, submission, review and payment',async()=>{
       assert.equal((await request(page,multipart({action:'sign',confirmed:'on',version:'stale'},bytes),session)).status,400);
       assert.equal((await request(page,multipart({action:'sign',confirmed:'on',version:current().document.version},bytes),session)).status,303);
       if(returnOnce) {
-        assert.equal((await request(plan,{...planFields,action:'expert-return',reason:'Уточните название произведения'},cookie)).status,303);
+        assert.equal((await request(plan,{...planFields,action:'expert-return',version:current().document.version,reason:'Уточните название произведения'},cookie)).status,303);
         assert.equal((await request(page+'signed/',undefined,session)).status,404);
+        params.find(([key])=>key==='revision')[1]=current().revisionAt||current().at;
         assert.equal((await request(page,params,session)).status,303);
         assert.equal(current().document.number,expectedNumber);
         assert.equal((await request(page,multipart({action:'sign',confirmed:'on',version:current().document.version},bytes),session)).status,303);
       }
       assert.match((await request(page,undefined,session)).html,/Акт передан на оплату/);
-      assert.equal((await request(plan,{...planFields,action:'expert-prepare',purpose:'Оплата по авторскому заказу'},cookie)).status,303);
-      const paid={...planFields,action:'expert-paid',bothSigned:'on',paymentNumber,paymentDate:'2025-01-22'};
+      const {payoutRows}=await import('./payment-plan.mjs');
+      const row=()=>payoutRows(read(),'2025-01',[]).find(r=>r.entry?.id===entry.id);
+      const stage=op=>({action:'plan-stage',op,period:'2025-01',target:row().key,version:row().version});
+      assert.equal(row().stage,'ready');
+      const unpaid=await request(plan,null,cookie);
+      assert.equal(unpaid.html.split('data-row="'+row().key+'"').length,2);
+      assert.ok(unpaid.html.includes('data-pay-kind'));
+      const prepare={...stage('prepare'),purpose:'Оплата по договору'};
+      assert.equal((await request(plan,prepare,cookie)).status,400);
+      assert.equal((await request(plan,{...prepare,reviewed:'on'},cookie)).status,303);
+      assert.equal(row().stage,'prepared');
+      assert.equal((await request(page,{action:'withdraw',version:current().document.version},session)).status,400);
+      assert.equal((await request(plan,stage('undo'),cookie)).status,303);
+      assert.equal(row().stage,'ready');
+      assert.equal((await request(plan,{...stage('prepare'),purpose:'Оплата по договору',reviewed:'on'},cookie)).status,303);
+      const paid={...stage('pay'),confirmed:'on',signed:'on',number:paymentNumber,date:'2025-01-22'};
       assert.equal((await request(plan,paid,cookie)).status,400);
       assert.equal((await request(plan,multipart(paid,bytes),cookie)).status,303);
+      assert.equal(row().stage,'paid');
+      assert.equal((await request(plan,multipart(paid,bytes),cookie)).status,400);
+      assert.equal((await request(page,params,session)).status,400);
       assert.equal((await request(page+'final/',undefined,session)).status,200);
       assert.match((await request(page,undefined,session)).html,/Оплата отмечена/);
     }
@@ -183,6 +214,13 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.match((await request(plan+'&expertReady=ready',null,cookie)).html,/Оплачено<\/h2><strong>4\s001,00/);
     await documentFlow(secondApplication,secondFields,secondCookie,firstCookie,secondProfile,7,'0007','Акт — тестовый эксперт 2.pdf');
     assert.doesNotMatch((await request(link,undefined,firstCookie)).html,/Сценарий танцевального урока/);
+    const restore={action:'restore',lastName:profile.lastName,firstName:profile.firstName,contractNumber:profile.number,contractDate:profile.contractDate,digits:profile.account.slice(-8)};
+    assert.equal((await request(link,{...restore,digits:'99999999'})).status,400);
+    const recovered=await request(link,restore);
+    assert.equal(recovered.status,303);
+    const restored=recovered.headers['Set-Cookie'].split(';')[0];
+    assert.equal((await request(link+'document/'+application.id+'/final/',undefined,restored)).status,200);
+    assert.equal((await request(link+'document/'+secondApplication.id+'/final/',undefined,restored)).status,404);
     const switchedFields=secondFields.map(([name,value],index)=>[name,index===0?'Ещё один сценарий танцевального урока':value]);
     const switched=await request(link,[...switchedFields,...secondNames,['selection',secondOption.selection]],firstCookie);
     const switchedCookie=switched.headers['Set-Cookie'].split(';')[0];
@@ -193,6 +231,9 @@ test('expert profile matching, submission, review and payment',async()=>{
     const nextFields=fields.map(([name,value],index)=>[name,index===0?'Другой вебинар':value]);
     assert.equal((await request(link,[...nextFields,...matching])).status,303);
     assert.equal(read().expertPayouts.length,5);
+    const existing=read().expertPayouts.filter(e=>e.submission.paid);
+    assert.equal(prepareExistingActs(false).created,0);
+    assert.deepEqual(read().expertPayouts.filter(e=>e.submission.paid),existing);
     assert.equal((await request(plan,{...profile,action:'member',patronymic:'Петровна',email:'duplicate@example.test',
       role:'staff',active:'on',membership:'guest'},cookie)).status,303);
     const ambiguous=JSON.parse((await request(lookup,names)).html);
@@ -230,7 +271,7 @@ test('expert profile matching, submission, review and payment',async()=>{
     const saved=read().expertPayouts.at(-1),count=read().expertPayouts.length;
     const received=await request(sent.headers.Location,undefined,browser);
     assert.match(received.html,/Заявка отправлена/);
-    assert.doesNotMatch(received.html,/договор|accountDigits/i);
+    assert.doesNotMatch(received.html,/accountDigits/i);
     assert.match((await request(plan+'&expertStatus='+encodeURIComponent('Заявка получена'),null,cookie)).html,/Эфир 8/);
     assert.match((await request('/finance/?period=2025-02',null,cookie)).html,/Полученные заявки за другие месяцы/);
     assert.equal((await request(link,payload,browser)).headers.Location,sent.headers.Location);
@@ -244,9 +285,25 @@ test('expert profile matching, submission, review and payment',async()=>{
     change(state=>{state.users.find(u=>u.id===person().id).expertProfile.contractDate='2025-02-01';});
     const oldPage=await request(sent.headers.Location,undefined,browser);
     assert.match(oldPage.html,/Заявка отправлена/);
-    assert.doesNotMatch(oldPage.html,/договор|accountDigits/i);
+    assert.doesNotMatch(oldPage.html,/accountDigits/i);
     assert.match((await request(plan+'&expertReady=missing',null,cookie)).html,/Эфир 8/);
     assert.deepEqual(read().expertPayouts.at(-1),saved);
+    // Split only when every event belongs to exactly one contract.
+    change(state=>{
+      const profile=state.users.find(u=>u.id===person().id).expertProfile;
+      profile.contractDate='2025-01-17';
+      profile.history=[{number:'ПЭ-0',contractDate:'2025-01-01',ends:'2025-01-16',type:'services'}];
+      state.expertPayouts.at(-1).submission.lines[0].appearance='2025-01-18';
+    });
+    const splitPage=await request(sent.headers.Location,undefined,browser);
+    assert.match(splitPage.html,/Разделить по договорам/);
+    const split={action:'split',revision:saved.submission.at};
+    assert.equal((await request(sent.headers.Location,split,browser)).status,303);
+    assert.equal((await request(sent.headers.Location,split,browser)).status,400);
+    const parts=read().expertPayouts.filter(e=>e.owner===person().id);
+    assert.equal(parts.length,2);
+    assert.equal(parts.reduce((n,e)=>n+e.submission.amount,0),saved.submission.amount);
+    assert.equal(new Set(parts.flatMap(e=>e.submission.lines.map(l=>l.title))).size,9);
   } finally {
     if(database)(await import('./store.mjs')).originalsDb().close();
     database?.close();
