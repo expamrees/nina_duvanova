@@ -272,6 +272,13 @@ test('expert profile matching, submission, review and payment',async()=>{
     const received=await request(sent.headers.Location,undefined,browser);
     assert.match(received.html,/Заявка отправлена/);
     assert.doesNotMatch(received.html,/accountDigits/i);
+    assert.match(received.html,/нет номера договора/);
+    assert.match(received.html,/Не указана дата договора/);
+    assert.match(received.html,/Организатор уточнит/);
+    assert.match((await request(link,undefined,browser)).html,/Не указана дата договора/);
+    const needs=await request(plan,null,cookie);
+    assert.match(needs.html,/Укажите номер подписанного договора/);
+    assert.match(needs.html,/Заполните дату договора в карточке/);
     assert.match((await request(plan+'&expertStatus='+encodeURIComponent('Заявка получена'),null,cookie)).html,/Эфир 8/);
     assert.match((await request('/finance/?period=2025-02',null,cookie)).html,/Полученные заявки за другие месяцы/);
     assert.equal((await request(link,payload,browser)).headers.Location,sent.headers.Location);
@@ -281,11 +288,18 @@ test('expert profile matching, submission, review and payment',async()=>{
     assert.equal((await request(plan,{...fresh,action:'expert-profile',expert:person().id,contractDate:'2025-01-01'},cookie)).status,303);
     assert.equal(person().expertProfile.number,'ПЭ-7');
     assert.equal(person().expertProfile.nextDocumentNumber,'1');
+    assert.doesNotMatch((await request(sent.headers.Location,undefined,browser)).html,/data-expert-attention/);
     // Simulate a previously saved submission with dates outside the contract.
     change(state=>{state.users.find(u=>u.id===person().id).expertProfile.contractDate='2025-02-01';});
     const oldPage=await request(sent.headers.Location,undefined,browser);
     assert.match(oldPage.html,/Заявка отправлена/);
-    assert.doesNotMatch(oldPage.html,/accountDigits/i);
+    assert.doesNotMatch(oldPage.html,/accountDigits|01\.02\.2025|ПЭ-7/i);
+    assert.match(oldPage.html,/Даты вне срока договора — 16.01.2025/);
+    assert.match(oldPage.html,/январь 2025/);
+    const planIssue=(await request(plan,null,cookie)).html;
+    assert.match(planIssue,/Даты вне срока договора — 16.01.2025. Сроки в карточке — 01.02.2025/);
+    assert.match(planIssue,/Открыть карточку эксперта/);
+    assert.equal(read().expertPayouts.at(-1).submission.period,'2025-01');
     assert.match((await request(plan+'&expertReady=missing',null,cookie)).html,/Эфир 8/);
     assert.deepEqual(read().expertPayouts.at(-1),saved);
     // Split only when every event belongs to exactly one contract.
@@ -309,4 +323,26 @@ test('expert profile matching, submission, review and payment',async()=>{
     database?.close();
     rmSync(directory,{recursive:true,force:true});
   }
+});
+
+test('expert attention explains December dates, joint issues and signature stages',async()=>{
+  const {expertAttention}=await import('./payment-documents.mjs');
+  const owner={expertProfile:{contractDate:'2026-12-01',ends:'2026-12-12',number:'Д-1'},requisites:{fullName:'Тест'}};
+  const line={title:'Эфир',format:'Встреча',quantity:1,rate:100,amount:100,duration:40};
+  const s={selfService:true,period:'2026-12',lines:['2026-12-01','2026-12-12'].map(appearance=>({...line,appearance}))};
+  assert.deepEqual(expertAttention(owner,s),[]);
+  s.lines.push({...line,appearance:'2026-12-13'});
+  assert.match(expertAttention(owner,s)[0],/13.12.2026/);
+  assert.doesNotMatch(expertAttention(owner,s)[0],/12.12.2026/);
+  assert.match(expertAttention(owner,s,{admin:true})[0],/12.12.2026/);
+  s.issue='Тестовая ошибка';
+  delete owner.requisites.fullName;
+  assert.equal(expertAttention(owner,s).length,3);
+  assert.doesNotMatch(expertAttention(owner,s).join(' '),/Тестовая ошибка/);
+  assert.match(expertAttention(owner,s,{verified:true}).join(' '),/Тестовая ошибка/);
+  s.expertSignature={version:'x'};
+  assert.match(expertAttention(owner,s)[0],/БИК/);
+  s.paid={};
+  assert.deepEqual(expertAttention(owner,s),[]);
+  assert.equal(s.period,'2026-12');
 });
