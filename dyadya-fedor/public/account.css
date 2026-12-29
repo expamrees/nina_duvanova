@@ -1,0 +1,27 @@
+.account-page {
+  display: grid;
+  align-items: start;
+  justify-items: center;
+  min-height: 100vh;
+  margin: 0;
+  padding: clamp(24px, 12vh, 112px) 16px 32px;
+}
+
+.account-card {
+  width: min(100%, 430px);
+  padding: clamp(20px, 6vw, 36px);
+  border: 1px solid #dedfd6;
+  border-radius: 20px;
+  background: #fffefa;
+}
+
+.account-card .brand { margin: 0 0 22px; padding: 0; }
+.account-card h1 { margin: 0 0 12px; font-size: 1.65rem; }
+.account-card form { display: grid; gap: 16px; }
+.account-card label { display: grid; gap: 6px; }
+.account-card input { width: 100%; }
+.account-card #logout { margin-top: 20px; }
+.account-users { margin-top: 26px; padding-top: 22px; border-top: 1px solid #dedfd6; }
+.account-users h2 { font-size: 1.15rem; margin: 0 0 12px; }
+.account-users ul { padding-inline-start: 22px; overflow-wrap: anywhere; }
+.account-card [hidden] { display: none; }

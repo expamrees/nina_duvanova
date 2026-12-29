@@ -1,0 +1,23 @@
+name: Dyadya Fedor checks
+
+on:
+  pull_request:
+    paths:
+      - 'dyadya-fedor/**'
+      - '.github/workflows/dyadya-fedor.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application
+        run: docker build --tag dyadya-fedor-ci ./dyadya-fedor
+      - name: Test cabinet authentication and VK subscriptions
+        run: >-
+          docker run --rm --network none
+          --mount "type=bind,source=${{ github.workspace }}/dyadya-fedor/test,target=/app/test,readonly"
+          dyadya-fedor-ci node --test test/admin.test.mjs test/vk.test.mjs

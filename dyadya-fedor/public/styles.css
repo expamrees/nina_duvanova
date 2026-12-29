@@ -573,3 +573,4 @@ legend { padding: 0 5px; font-weight: 650; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; scroll-behavior: auto !important; }
 }
+[hidden] { display: none !important; }
