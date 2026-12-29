@@ -433,12 +433,69 @@ export function renderPaymentPdf(document) {
   return result.stdout;
 }
 
+const validExpertDate=date=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
 export function expertDocumentContracts(owner,lines) {
-  const clean=date=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
   const profile=owner?.expertProfile;
   if(!profile) return [];
-  return [profile,...(profile.history||[])].filter(contract=>contract.number&&clean(contract.contractDate||'')&&
+  return [profile,...(profile.history||[])].filter(contract=>contract.number&&validExpertDate(contract.contractDate||'')&&
     (!contract.type||Object.hasOwn(expertTypes,contract.type))&&lines.every(row=>row.appearance>=contract.contractDate&&(!contract.ends||row.appearance<=contract.ends)));
+}
+// Display only. These messages never modify payment eligibility or the reporting month.
+export function expertAttention(owner,s,{admin=false,verified=false}={}){
+  if(!s?.selfService||s.paid||s.prepared||s.demo)return [];
+  const reasons=[];
+  const organize=(problem,action)=>reasons.push(admin?problem+' '+action:problem+' Организатор уточнит данные.');
+  if(s.expertSignature){
+    const missing=['fullName','account','bank','bik','correspondent'].filter(k=>!owner?.requisites?.[k]);
+    if(missing.length)organize('Для платёжки не заполнены поля «'+missing.map(k=>requisitesFields[k]).join('», «')+'».','Заполните их в карточке эксперта.');
+    return reasons;
+  }
+  if(s.issue)organize((admin||verified)?'Сообщение об ошибке — «'+s.issue+'».':'Ожидается проверка реквизитов.','Проверьте и сохраните карточку эксперта.');
+  if(!owner?.requisites?.fullName)organize('В карточке отсутствует ФИО по договору.','Заполните поле «ФИО по договору».');
+  const lines=s.lines||[];
+  if(!lines.length){organize('В заявке нет мероприятий.','Уточните состав заявки у эксперта.');return reasons}
+  const dates=[];
+  for(const [i,row] of lines.entries()){
+    const fields=[];
+    if(!row.title)fields.push('тему');
+    if(!row.format)fields.push('формат');
+    if(!row.duration)fields.push('длительность');
+    if(!validExpertDate(row.appearance))fields.push('дату');
+    else dates.push(row.appearance);
+    if(!(row.amount>0)||row.rate!==row.amount||row.quantity!==1)fields.push('стоимость');
+    if(fields.length)reasons.push('Мероприятие № '+(i+1)+' — '+(admin?'эксперту нужно уточнить ':'уточните ')+fields.join(', ')+' в заявке.');
+  }
+  const matches=expertDocumentContracts(owner,lines);
+  if(matches.length){
+    if(s.document?.contractKey&&!matches.some(c=>expertContractKey(c)===s.document.contractKey))
+      organize('Договор в акте отличается от данных карточки.','Сверьте договор с выпущенным актом.');
+    else if(!s.document&&matches.length>1&&!matches.some(c=>expertContractKey(c)===s.draftContract))
+      reasons.push('Подходят несколько договоров. '+(admin?'Эксперту нужно выбрать договор при оформлении акта.':'Выберите договор для акта.'));
+    return reasons;
+  }
+  if(dates.length!==lines.length)return reasons;
+  const contracts=expertDocumentContracts(owner,[]);
+  if(!contracts.length){
+    const c=owner?.expertProfile;
+    if(!c?.number)organize('В карточке нет номера договора.','Укажите номер подписанного договора.');
+    if(!c?.contractDate)organize('Не указана дата договора.','Заполните дату договора в карточке.');
+    else if(!validExpertDate(c.contractDate))organize('Дата договора указана неверно.','Исправьте дату договора.');
+    if(c?.type&&!Object.hasOwn(expertTypes,c.type))organize('Неизвестный тип договора.','Выберите тип договора в карточке.');
+    return reasons;
+  }
+  const uncovered=[...new Set(dates)].sort().filter(d=>!expertDocumentContracts(owner,[{appearance:d}]).length);
+  if(!uncovered.length){
+    const split=lines.every(l=>expertDocumentContracts(owner,[l]).length===1)&&!s.document&&!s.documentHistory?.length;
+    reasons.push('Мероприятия относятся к разным договорам. '+(split?
+      (admin?'Эксперту нужно разделить заявку по договорам.':'Нажмите «Разделить по договорам».'):
+      'Организатору нужно сверить договоры для каждого мероприятия.'));
+  }else{
+    const periods=(admin||verified)?' Сроки в карточке — '+contracts.map(c=>
+      contractDate(c.contractDate)+' — '+(c.ends?contractDate(c.ends):'без указанной даты окончания')).join(', ')+'.':'';
+    organize('Даты вне срока договора — '+uncovered.map(contractDate).join(', ')+'.'+periods,
+      'Сверьте даты выступлений и укажите соответствующий договор.');
+  }
+  return reasons;
 }
 export const expertContractKey=contract=>createHash('sha256')
   .update(JSON.stringify([contract.number,contract.contractDate,contract.type])).digest('hex');

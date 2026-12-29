@@ -71,7 +71,7 @@ button?.addEventListener('click', async () => {
       if(!res.ok)return;
       const doc=new DOMParser().parseFromString(await res.text(),'text/html');
       const next=doc.querySelector('#pay-content');
-      const versions=el=>[...el.querySelectorAll('.pay-line[data-kind="expert"]')].map(r=>r.dataset.row+'-'+r.closest('[data-group]').dataset.group).sort().join();
+      const versions=el=>[...el.querySelectorAll('.pay-line[data-kind="expert"]')].map(r=>JSON.stringify([r.dataset.row,r.closest('[data-group]').dataset.group,r.querySelector('[data-expert-attention]')?.textContent])).sort().join();
       if(clean()&&before.isConnected&&next?.querySelector('.pay-board')?.dataset.period===before.dataset.period&&versions(before)!==versions(next)){
         refresh(next);
         notify('Очередь выплат экспертам обновлена');

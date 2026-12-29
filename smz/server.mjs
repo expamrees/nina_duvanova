@@ -29,7 +29,7 @@ import {CARE_MAX_POSITIONS,CARE_MIN_POSITIONS,CARE_TOLERANCE,carePositionById,ca
 import {MAX_PAYMENT_POSITIONS,paymentPositions} from './payment-documents.mjs';
 import {defaultPayoutMonth} from './payment-documents.mjs';
 import {amountsMatch,contractForms} from './payment-documents.mjs';
-import {expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
+import {expertAttention,expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 
 const prefix = '/smz';
 function requestsSettings() {
@@ -3007,7 +3007,9 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
             return reply(200,Buffer.from(stored.bytes),'application/pdf',{...pageHeaders,'Content-Disposition':
               "attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()]/g,char=>'%'+char.charCodeAt(0).toString(16))});
           }
-          const model=(current,expert)=>({entry:current,confirmationNeeded:!(accountVerified||current.confirmedContract),
+          const model=(current,expert)=>({entry:current,
+            reasons:expertAttention(expert,current.submission,{verified:accountVerified||Boolean(current.confirmedContract)}),
+            confirmationNeeded:!(accountVerified||current.confirmedContract),
             split:!current.submission.document&&splitGroups(expert,current.submission.lines).length>1,awaitingContract:!current.submission.document&&!expertDocumentContracts(expert,current.submission.lines).length,
             accountDigitsRequired:/^\d{20}$/.test(expert.requisites?.account||''),
             contracts:allowedContracts(current,expert,accountVerified).map(contract=>({
@@ -3153,7 +3155,10 @@ print(json.dumps([c for c in cells if any('ИНН' in v for v in c)]))`],{input:
           const state=read(), expert=verifiedExpert(state,req);
           const entries=(state.expertPayouts||[]).filter(entry=>entry.submission.selfService&&
             (expert?entry.owner===expert.id:expertBrowserOwns(entry,req))).slice().reverse();
-          return expertPage(200,{sent:url.searchParams.get('sent')==='1',entries});
+          return expertPage(200,{sent:url.searchParams.get('sent')==='1',entries:entries.map(entry=>({
+            ...entry,reasons:expertAttention(expert||state.users.find(u=>u.id===entry.owner),entry.submission,
+              {verified:Boolean(expert||entry.confirmedContract)})
+          }))});
         }
         if(req.method!=='POST') return reply(405,'','text/plain',{Allow:'GET, POST',...expertHeaders});
         let rows=[];

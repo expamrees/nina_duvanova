@@ -11,7 +11,7 @@ import {gcAllowed,gcConfigured,gcProducts,gcProduct,gcPaused,gcWorkerStatus} fro
 import {services,canFinance,canTraffic,canAnalytics} from './panel.mjs';
 import {billingLine,billingUnitLabel,contractDate,contractorName,expiryMessage,isAccountant,MAX_WORK_DAYS,MIN_MANUAL_WORK_DAYS,moscowToday,paymentContractForCase,paymentContracts,paymentCustomer,paymentPurpose,paymentTemplateVersion,periodWithinContract,proposedWorkPeriod,renewalContext,renewalEnd,renewalTemplateVersion,requisitesFields,roundUnitRows,separateWorkRows,shiftContractDate,transitionContractName,transitionDetails,usesServiceRates,wholeRubleRows} from './payment-documents.mjs';
 import {payoutRows,batchKey,adminRows,paymentPlanAmount,signedDocumentExport,signedRegistryFilters,signedRegistry,signedRegistryTypes,canManageTaxPlan,refundableExpenses,reimbursementTotals} from './payment-plan.mjs';
-import {expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
+import {expertAttention,expertTypes,positionWarning,fitsContract,permitsPosition,expertDocumentContracts,expertContractKey,activePaymentContract,alternativePeriods,continuation,continuationLabels,needsContinuation,contractTypes,maximumWorkDays} from './payment-documents.mjs';
 import {confirmedPosition,contractorCatalogs,contractorGroups,generatedCatalog,isCareContractor,reportCatalogsFor,workSourceFor} from './contractor-catalogs.mjs';
 import {careRatesFor} from './care-services.mjs';
 import {suggestPaymentRows} from './payment-estimate.mjs';
@@ -52,9 +52,14 @@ const expertFields=([title,appearance,rate,duration,format,materials]=[],removab
 const expertRows=rows=>'<div data-service-components data-position-limit="Infinity">'+
   '<div data-component-list>'+(rows.length?rows:[undefined]).map((row,index)=>expertFields(row,true)).join('')+'</div>'+
   '<template>'+expertFields(undefined,true)+'</template>'+button('Добавить мероприятие',true,'type="button" data-add-component')+'</div>';
+function expertNotice(reasons,period){
+  if(!reasons?.length)return '';
+  return '<div class="notice" data-expert-attention role="status"><strong>Требует внимания · '+esc(payoutMonth(period))+
+    '</strong><ul>'+reasons.map(reason=>'<li>'+esc(reason)+'</li>').join('')+'</ul></div>';
+}
 export function renderExpertPayout(path,{sent=false,names={},rows=[],message='',entries=[]}={}) {
   const links=entries.length?'<h2>Мои заявки</h2><ul>'+entries.map(entry=>'<li><a href="'+esc(path+'document/'+entry.id+'/')+'">'+
-    esc(entry.submission.lines[0]?.title||'Заявка')+' · '+esc(money(entry.submission.amount))+'</a></li>').join('')+'</ul>':'';
+    esc(entry.submission.lines[0]?.title||'Заявка')+' · '+esc(money(entry.submission.amount))+'</a>'+expertNotice(entry.reasons,entry.submission.period)+'</li>').join('')+'</ul>':'';
   const content=sent?'<p role="status">Заявка уже передана организатору. Повторно заполнять форму не нужно.</p><p><a href="'+esc(path)+'">К моим заявкам</a></p>':
     '<p>Укажите проведённые мероприятия. Если выступления прошли в разных месяцах, заявка попадёт в месяц последнего выступления.</p>'+
     '<form method="post" action="'+esc(path)+'" data-expert-form><div class="grid">'+
@@ -76,14 +81,14 @@ function expertPage(content) {
     '<title>Выплата гостю-эксперту</title><link rel="stylesheet" href="/smz/style.css"></head><body><main><h1>Выплата гостю-эксперту</h1>'+
     content+'</main><script src="/smz/service-components.js?v=expert3" defer></script></body></html>';
 }
-export function renderExpertDocuments(back,path,{access=false,entry,split=false,receipt=false,awaitingContract=false,confirmationNeeded=false,accountDigitsRequired=false,contracts=[],rows,contract='',message=''}={}) {
-  const notice=message?'<p class="notice" role="alert">'+esc(message)+'</p>':'';
+export function renderExpertDocuments(back,path,{access=false,entry,reasons=[],split=false,receipt=false,awaitingContract=false,confirmationNeeded=false,accountDigitsRequired=false,contracts=[],rows,contract='',message=''}={}) {
+  const notice=(message?'<p class="notice" role="alert">'+esc(message)+'</p>':'')+expertNotice(reasons,entry?.submission.period);
   if(access) return expertPage(notice+'<form method="post" action="'+esc(path)+'"><p>Подтвердите личную ссылку, чтобы открыть свои заявки и документы.</p>'+button('Открыть мои документы')+'</form>');
   if(!entry) return expertPage(notice+'<p><a href="'+esc(back)+'">Открыть форму заявки</a></p>');
   if(split)return expertPage(notice+block('Заявка сохранена','<p>Мероприятия относятся к разным договорам. Подготовьте отдельный акт по каждому. Общая сумма сохранится.</p>'+
     '<form method="post" action="'+esc(path)+'">'+hidden('action','split')+hidden('revision',entry.submission.revisionAt||entry.submission.at)+button('Разделить по договорам')+'</form>'));
   if(receipt||awaitingContract) return expertPage(notice+block('Заявка отправлена',
-    (awaitingContract?'<p>Нужно уточнить договор и даты мероприятий. После уточнения откройте «Мои заявки».</p>':'')+
+    (awaitingContract&&!reasons.length?'<p>Нужно уточнить договор и даты мероприятий. После уточнения откройте «Мои заявки».</p>':'')+
     '<p role="status">Организатор получил заявку. Повторно заполнять форму не нужно.</p>'+
     '<p>Мероприятий — '+entry.submission.lines.length+' · К выплате '+esc(money(entry.submission.amount))+'</p>'+
     '<a href="'+esc(back)+'">Мои заявки</a>'));
@@ -112,7 +117,7 @@ export function renderExpertDocuments(back,path,{access=false,entry,split=false,
   const withdraw=sub.expertSignature&&!sub.prepared&&!sub.paid&&doc?details('Исправить после отправки',
     '<form method="post" action="'+esc(path)+'">'+hidden('action','withdraw')+hidden('version',doc.version)+
     '<p>Акт уйдёт из очереди оплаты до новой подписи.</p>'+button('Отозвать и исправить',true)+'</form>'):'';
-  const issue=sub.issue?'<p role="alert">Запрос передан организатору. Дождитесь уточнения данных.</p>':
+  const issue=sub.issue?'':
     details('Сообщить об ошибке в реквизитах','<form method="post" action="'+esc(path)+'">'+hidden('action','report-error')+
     input('Что исправить','reason','text','','required maxlength="500"')+button('Передать организатору',true)+'</form>');
   return expertPage('<p><a href="'+esc(back)+'">Мои заявки</a></p>'+notice+returned+
@@ -1418,7 +1423,7 @@ function expertPayoutPanel(state,requests,period,viewer,query,inline=false) {
   function paymentActions(entry,owner) {
     const request=entry.submission;
     if(request.paid) return '';
-    if(inline&&request.selfService&&!request.expertSignature)return '<p>'+esc(request.issue||(!isReady(entry)?'Проверьте договор, ФИО и реквизиты':'Ожидаем эксперта'))+'</p>';
+    if(inline&&request.selfService&&!request.expertSignature)return '';
     const key=requestKey(entry.id);
     if(request.selfService&&!request.expertSignature) {
       if(request.document||request.returned||!owner||viewer?.role!=='admin') return '';
@@ -1543,6 +1548,8 @@ function payoutBoard(state,period,commissions,archive,viewer,query){
   const sum=list=>list.reduce((n,r)=>n+r.amount,0);
   const group=k=>rows.filter(r=>r.stage===k);
   const ready=group('ready'),prepared=group('prepared'),paid=group('paid'),waiting=group('waiting');
+  const issues=new Map(rows.filter(r=>r.kind==='expert').map(r=>[r,expertAttention(r.user,r.entry.submission,{admin:true})]));
+  const attention=r=>r.kind==='expert'&&issues.get(r).length>0;
   const payable=rows.filter(r=>r.kind!=='expert'||r.stage!=='waiting');
   const metrics=[['all','Всего к выплате',payable],['ready','Подготовить платёжки',ready],['prepared','Сформированы',prepared],
     ['paid','Оплачено',paid],['remaining','Осталось оплатить',payable.filter(r=>r.stage!=='paid')]];
@@ -1579,7 +1586,10 @@ function payoutBoard(state,period,commissions,archive,viewer,query){
     const who=r.kind==='case'?getlink(r.name,r.item?'?case='+r.item.id:'?tab=people&person='+r.owner):
       r.kind==='expert'?esc(r.name):getlink(r.name,'?tab=ads-month&period='+period);
     const category=r.kind==='case'?'Подрядчик':r.kind==='expert'?'Гость-эксперт':'Комиссия за трафик';
-    const reason=r.kind==='expert'&&r.stage==='waiting'&&r.entry.submission.selfService?(r.entry.submission.issue?'Ошибка реквизитов':r.entry.submission.returned?'Возвращено эксперту':'Ожидаем эксперта'):r.stage==='ready'?'Готово к оплате':r.stage==='prepared'?'Платёжка сформирована':r.reason;
+    const waitingOnGuest=r.kind==='expert'&&r.stage==='waiting'&&r.entry.submission.selfService;
+    const reason=attention(r)?'':waitingOnGuest?
+      (r.entry.submission.returned?'Возвращено эксперту':r.entry.submission.document?'Ожидается подпись эксперта':'Эксперту нужно сформировать акт'):
+      r.stage==='ready'?'Готово к оплате':r.stage==='prepared'?'Платёжка сформирована':r.reason;
     const mark=state.planMarks?.[period]?.[r.key];
     const by=mark?.by&&state.users.find(u=>u.id===mark.by);
     const extra=r.kind==='expert'?details('Заявка · '+(r.entry.submission.document?'Акт № '+r.entry.submission.document.number+' · ':'')+
@@ -1587,6 +1597,7 @@ function payoutBoard(state,period,commissions,archive,viewer,query){
     return '<article class="pay-line" data-kind="'+r.kind+'" data-row="'+esc(r.key)+'"><div><strong>'+who+'</strong><small>'+category+
       (r.item?.label?' · '+esc(r.item.label):'')+'</small>'+(r.kind==='case'?latestAgreement(state,r.user,archive):'')+extra+
       '</div><strong>'+money(r.amount)+'</strong><div>'+esc(reason)+
+      (attention(r)?expertNotice(issues.get(r),period)+(r.stage==='waiting'?getlink('Открыть карточку эксперта','?tab=plan&period='+period+'&expertProfile='+r.owner+'#expert-registry'):''):'')+
       (r.warning?'<p role="alert">Данные изменились. Сверьте платёжку заново.</p>':'')+
       (by?'<small>'+esc(by.name)+' · '+date(mark.at)+'</small>':'')+'</div><div>'+action(r)+'</div></article>';
   }
@@ -1602,8 +1613,8 @@ function payoutBoard(state,period,commissions,archive,viewer,query){
     '<label>По фамилии<select data-pay-sort><option value="asc">А → Я</option><option value="desc">Я → А</option></select></label></div>'+
     section('ready','Подготовить платёжки',ready)+section('prepared','Платёжки сформированы',prepared)+
     section('waiting','Ожидаем документы',waiting.filter(r=>r.kind!=='expert'))+
-    section('attention','Требует внимания',waiting.filter(r=>r.kind==='expert'&&(r.entry.submission.issue||!r.user?.requisites?.fullName||!expertDocumentContracts(r.user,r.entry.submission.lines).length)))+
-    section('guests','Ожидаем эксперта',waiting.filter(r=>r.kind==='expert'&&!r.entry.submission.issue&&r.user?.requisites?.fullName&&expertDocumentContracts(r.user,r.entry.submission.lines).length),true)+section('paid','Оплачено',paid,true)+'</section>';
+    section('attention','Требует внимания',waiting.filter(attention))+
+    section('guests','Ожидаем эксперта',waiting.filter(r=>r.kind==='expert'&&!attention(r)),true)+section('paid','Оплачено',paid,true)+'</section>';
 }
 function adminHome(state,query,showPlan=false,viewer) {
   const showLatest=viewer?.role==='admin'&&!viewer.testRun;
@@ -1673,7 +1684,7 @@ function adminHome(state,query,showPlan=false,viewer) {
   const paidCommissions=commissions.filter(row=>row.paid>0&&!row.remaining);
   const board=showLatest&&!state.testRun;
   return '<h1>План выплат</h1>'+html+
-    (board?'<script defer src="/smz/payment-copy.js?v=expert3"></script><div id="pay-feedback" role="status" aria-live="polite"></div><div id="pay-content">'+payoutBoard(state,period,commissions,archive,viewer,query)+
+    (board?'<script defer src="/smz/payment-copy.js?v=expert4"></script><div id="pay-feedback" role="status" aria-live="polite"></div><div id="pay-content">'+payoutBoard(state,period,commissions,archive,viewer,query)+
       '<details class="pay-extra"><summary>Общий бюджет с возвратами и подробные расчёты</summary>':'')+
     '<div class="stats"><section class="card stat"><h2>Осталось оплатить</h2><strong>'+money(remaining+reimbursements.remaining+adRemaining+expertTotal-expertPaid-expertPending)+'</strong></section>'+
     '<section class="card stat"><h2>Оплачено</h2><strong>'+money(paid+reimbursements.paid+adPaid+expertPaid)+'</strong></section></div>'+
