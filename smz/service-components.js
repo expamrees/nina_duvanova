@@ -55,16 +55,23 @@ for (const details of document.querySelectorAll('[data-service-components]')) {
   const add = details.querySelector('[data-add-component]');
 
   const limit = Number(details.dataset.positionLimit);
-  const update = () => { add.disabled = list.children.length >= limit; };
+  const guest=!!list.querySelector('[name="appearance"]');
+  const update = () => {
+    add.disabled = list.children.length >= limit;
+    if(guest)for(const button of list.querySelectorAll('[data-remove-component]'))button.disabled=list.children.length===1;
+  };
   add.addEventListener('click', () => {
     if (add.disabled) return;
     list.append(template.content.cloneNode(true));
+    if(guest)list.dispatchEvent(new Event('input',{bubbles:true}));
     list.lastElementChild.querySelector('input').focus();
     update();
   });
   list.addEventListener('click', event => {
     if (!event.target.matches('[data-remove-component]')) return;
+    if(guest&&(list.children.length<=1||!confirm('Убрать это мероприятие?')))return;
     event.target.closest('[data-service-component]').remove();
+    if(guest)list.dispatchEvent(new Event('input',{bubbles:true}));
     update();
   });
   update();
@@ -361,4 +368,53 @@ for(const box of document.querySelectorAll('[data-ad-form]')){
     }finally{sending=false;submit.disabled=false}
   });
   update();
+}
+
+for(const form of document.querySelectorAll('[data-act-editor],[data-expert-form]')){
+  const total=document.createElement('p');
+  total.className='expert-sum';
+  form.querySelector('[data-service-components]').after(total);
+  const recalc=()=>{
+    const rates=[...form.querySelectorAll('[name="rate"]')].map(i=>i.value.trim().replace(',','.').replaceAll(' ',''));
+    const last=[...form.querySelectorAll('[name="appearance"]')].map(i=>i.value).sort().at(-1);
+    const sum=rates.reduce((n,r)=>n+Math.round(Number(r)*100),0);
+    total.textContent='Мероприятий · '+rates.length+' · '+(rates.every(r=>/^\d+(?:\.\d{1,2})?$/.test(r)&&Number(r)>0)?
+      (sum/100).toLocaleString('ru-RU',{style:'currency',currency:'RUB'}):'Проверьте стоимость')+
+      (last?' · Месяц выплаты '+last.slice(5,7)+'.'+last.slice(0,4):'');
+  };
+  recalc();
+  form.addEventListener('input',recalc);
+  const status=form.querySelector('[data-save-state]');
+  if(!status)continue;
+  const submit=form.querySelector('button:not([type="button"])');
+  let timer,saving=false,dirty=false;
+  async function save(){
+    if(saving||!dirty)return;
+    if(!form.checkValidity()||!form.elements.contract.value){status.textContent='Заполните обязательные поля для сохранения';return}
+    saving=true;
+    dirty=false;
+    submit.disabled=true;
+    const data=new URLSearchParams(new FormData(form));
+    data.set('action','save-draft');
+    try{
+      const response=await fetch(form.getAttribute('action'),{method:'POST',body:data,signal:AbortSignal.timeout(20000)});
+      if(!response.ok){status.textContent=response.status===400?await response.text():'Не удалось сохранить. Проверьте доступ';return}
+      form.elements.revision.value=(await response.json()).revision;
+      status.textContent='Сохранено · сформируйте новый PDF';
+    }catch{status.textContent='Не удалось сохранить. Проверьте соединение и повторите изменение'}
+    finally{saving=false;submit.disabled=false;if(dirty)void save()}
+  }
+  form.addEventListener('input',()=>{
+    document.querySelector('[data-current-act]')?.remove();
+    dirty=true;
+    status.textContent='Есть несохранённые изменения';
+    clearTimeout(timer);
+    timer=setTimeout(save,850);
+  });
+  form.addEventListener('submit',e=>{
+    if(saving||!form.elements.contract.value){
+      e.preventDefault();
+      status.textContent=saving?'Идёт сохранение':'Выберите договор';
+    }else clearTimeout(timer);
+  });
 }

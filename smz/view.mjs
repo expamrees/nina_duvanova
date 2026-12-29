@@ -50,7 +50,7 @@ const expertFields=([title,appearance,rate,duration,format,materials]=[],removab
   area('Ссылки на дополнительные материалы (по одной в строке)','materials',materials,'maxlength="2000" placeholder="https://…"')+'</details>'+
   (removable?button('Убрать мероприятие',true,'type="button" data-remove-component'):'')+'</fieldset>';
 const expertRows=rows=>'<div data-service-components data-position-limit="Infinity">'+
-  '<div data-component-list>'+(rows.length?rows:[undefined]).map((row,index)=>expertFields(row,index>0)).join('')+'</div>'+
+  '<div data-component-list>'+(rows.length?rows:[undefined]).map((row,index)=>expertFields(row,true)).join('')+'</div>'+
   '<template>'+expertFields(undefined,true)+'</template>'+button('Добавить мероприятие',true,'type="button" data-add-component')+'</div>';
 export function renderExpertPayout(path,{sent=false,names={},rows=[],message='',entries=[]}={}) {
   const links=entries.length?'<h2>Мои заявки</h2><ul>'+entries.map(entry=>'<li><a href="'+esc(path+'document/'+entry.id+'/')+'">'+
@@ -64,24 +64,31 @@ export function renderExpertPayout(path,{sent=false,names={},rows=[],message='',
     input('Отчество','patronymic','text',names.patronymic,'maxlength="100" autocomplete="additional-name"')+'</div>'+
     '<div data-expert-choice hidden><label>Выберите эксперта<select name="selection"><option value="">Выберите себя</option></select></label></div>'+
     '<p role="status" data-expert-status></p>'+expertRows(rows)+
-    '<p>'+button('Отправить заявку',false,'data-expert-submit disabled')+'</p></form>';
-  return expertPage((message?'<p class="notice" role="alert">'+esc(message)+'</p>':'')+links+content);
+    '<p>'+button('Продолжить к акту',false,'data-expert-submit disabled')+'</p></form>';
+  const restore=details('Открыть мои заявки на другом устройстве','<form method="post" action="'+esc(path)+'">'+hidden('action','restore')+
+    input('Фамилия','lastName','text','','required')+input('Имя','firstName','text','','required')+input('Отчество','patronymic')+
+    input('Номер договора','contractNumber','text','','required')+input('Дата договора','contractDate','date','','required')+
+    input('Последние восемь цифр счёта','digits','text','','required inputmode="numeric" pattern="[0-9]{8}"')+button('Открыть заявки')+'</form>');
+  return expertPage(restore+(message?'<p class="notice" role="alert">'+esc(message)+'</p>':'')+links+content);
 }
 function expertPage(content) {
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
     '<title>Выплата гостю-эксперту</title><link rel="stylesheet" href="/smz/style.css"></head><body><main><h1>Выплата гостю-эксперту</h1>'+
-    content+'</main><script src="/smz/service-components.js" defer></script></body></html>';
+    content+'</main><script src="/smz/service-components.js?v=expert3" defer></script></body></html>';
 }
-export function renderExpertDocuments(back,path,{access=false,entry,receipt=false,awaitingContract=false,confirmationNeeded=false,accountDigitsRequired=false,contracts=[],rows,contract='',message=''}={}) {
+export function renderExpertDocuments(back,path,{access=false,entry,split=false,receipt=false,awaitingContract=false,confirmationNeeded=false,accountDigitsRequired=false,contracts=[],rows,contract='',message=''}={}) {
   const notice=message?'<p class="notice" role="alert">'+esc(message)+'</p>':'';
   if(access) return expertPage(notice+'<form method="post" action="'+esc(path)+'"><p>Подтвердите личную ссылку, чтобы открыть свои заявки и документы.</p>'+button('Открыть мои документы')+'</form>');
   if(!entry) return expertPage(notice+'<p><a href="'+esc(back)+'">Открыть форму заявки</a></p>');
+  if(split)return expertPage(notice+block('Заявка сохранена','<p>Мероприятия относятся к разным договорам. Подготовьте отдельный акт по каждому. Общая сумма сохранится.</p>'+
+    '<form method="post" action="'+esc(path)+'">'+hidden('action','split')+hidden('revision',entry.submission.revisionAt||entry.submission.at)+button('Разделить по договорам')+'</form>'));
   if(receipt||awaitingContract) return expertPage(notice+block('Заявка отправлена',
+    (awaitingContract?'<p>Нужно уточнить договор и даты мероприятий. После уточнения откройте «Мои заявки».</p>':'')+
     '<p role="status">Организатор получил заявку. Повторно заполнять форму не нужно.</p>'+
     '<p>Мероприятий — '+entry.submission.lines.length+' · К выплате '+esc(money(entry.submission.amount))+'</p>'+
     '<a href="'+esc(back)+'">Мои заявки</a>'));
   if(confirmationNeeded) return expertPage('<p><a href="'+esc(back)+'">Мои заявки</a></p>'+notice+
-    block('Подтвердите данные для акта','<p>Укажите данные из своего подписанного договора.</p><form method="post" action="'+esc(path)+'">'+
+    block('Заявка сохранена · откройте акт','<p>Укажите данные из своего подписанного договора.</p><form method="post" action="'+esc(path)+'">'+
       hidden('action','confirm-contract')+input('Номер договора','contractNumber','text','','required maxlength="250"')+
       input('Дата договора','contractDate','date','','required')+(accountDigitsRequired?
         input('Последние четыре цифры вашего счёта','accountDigits','text','','required inputmode="numeric" pattern="[0-9]{4}" maxlength="4"'):'')+
@@ -93,18 +100,27 @@ export function renderExpertDocuments(back,path,{access=false,entry,receipt=fals
   const signed=sub.expertSignature?'<p role="status">'+(sub.paid?'Оплата отмечена':'Акт передан на оплату')+'</p>'+download('signed','Скачать файл с моей подписью')+
     (sub.finalSignature?download('final','Скачать акт с обеими подписями'):''):'';
   const options=contracts.map(item=>[item.key,'№ '+item.number+' от '+contractDate(item.date)]);
-  const editor=!options.length?'':'<form method="post" action="'+esc(path)+'">'+hidden('action','generate')+
-    select('Договор','contract',options,contract||doc?.contractKey||options[0][0])+
-    '<p>Дата акта и даты под подписями — '+contractDate(moscowToday())+'.</p>'+
+  const editor=!options.length?'':'<form data-act-editor method="post" action="'+esc(path)+'">'+hidden('action','generate')+
+    hidden('revision',doc?.version||sub.revisionAt||sub.at)+
+    select('Договор','contract',options.length>1?[['','Выберите договор'],...options]:options,contract||doc?.contractKey||sub.draftContract||(options.length===1?options[0][0]:''))+
+    '<p>Дата акта и даты под подписями — '+contractDate(doc?.actDate||sub.documentHistory?.at(-1)?.actDate||moscowToday())+'.</p>'+
     expertRows(rows||sub.lines.map(row=>[row.title,row.appearance,String(row.amount/100),row.duration,row.format,row.materials]))+
-    '<p>'+button('Сформировать акт')+'</p></form>';
-  const sign=doc&&!sub.expertSignature?'<form method="post" enctype="multipart/form-data" action="'+esc(path)+'">'+
-    hidden('action','sign')+hidden('version',doc.version)+input('Подписанный акт, PDF','file','file','','required accept=".pdf"')+
+    '<p role="status" data-save-state></p><p>'+button('Сформировать акт')+'</p></form>';
+  const sign=doc&&!rows&&!sub.expertSignature&&!sub.issue?'<form method="post" enctype="multipart/form-data" action="'+esc(path)+'">'+
+    '<p>Подпишите скачанный акт и приложите PDF до 8 МБ.</p>'+hidden('action','sign')+hidden('version',doc.version)+input('Подписанный акт, PDF','file','file','','required accept=".pdf"')+
     check('Проверил акт и подписал его', 'confirmed',false,true)+button('Передать на оплату')+'</form>':'';
+  const withdraw=sub.expertSignature&&!sub.prepared&&!sub.paid&&doc?details('Исправить после отправки',
+    '<form method="post" action="'+esc(path)+'">'+hidden('action','withdraw')+hidden('version',doc.version)+
+    '<p>Акт уйдёт из очереди оплаты до новой подписи.</p>'+button('Отозвать и исправить',true)+'</form>'):'';
+  const issue=sub.issue?'<p role="alert">Запрос передан организатору. Дождитесь уточнения данных.</p>':
+    details('Сообщить об ошибке в реквизитах','<form method="post" action="'+esc(path)+'">'+hidden('action','report-error')+
+    input('Что исправить','reason','text','','required maxlength="500"')+button('Передать организатору',true)+'</form>');
   return expertPage('<p><a href="'+esc(back)+'">Мои заявки</a></p>'+notice+returned+
-    block('Акт оказанных услуг', '<p>'+esc(entry.name)+' · '+esc(money(sub.amount))+'</p>'+
-      (doc?download('draft','Скачать акт'):'')+signed+sign+(editor&&!sub.expertSignature?
-        '<details'+(!doc||message?' open':'')+'><summary>Даты и позиции</summary>'+editor+'</details>':'')));
+    block(doc?'Акт № '+doc.number+' от '+contractDate(doc.actDate):'Проверьте проект акта',
+      '<p>'+esc(entry.name)+' · '+esc(money(sub.amount))+' · '+esc(payoutMonth(sub.period))+'</p>'+
+      (doc&&!rows?'<div data-current-act>'+download('draft','Скачать акт')+signed+sign+withdraw+'</div>':'')+
+      (editor&&!sub.expertSignature?'<details'+(!doc||message?' open':'')+'><summary>Исправить данные мероприятий</summary>'+
+        '<p>После изменения данных сформируйте и подпишите новый PDF.</p>'+editor+'</details>'+issue:'')));
 }
 const fileList=files=>table(['Тип','Файл','Добавлен'],files.map(file=>[types[file.type],getlink(file.name,'file/'+file.id),date(file.at)]),'Файлы ещё не прикреплены.');
 const total=(item,category)=>item.work.reduce((sum,row)=>sum+(category&&row.category!==category?0:row.amount),0);
@@ -1367,13 +1383,13 @@ function taxPlanPanel(state,viewer,period,query) {
       date(entry.date),esc(entry.description),money(entry.amount),entry.actual?'Учтено по расходам':'Запланировано',...(manager?[getlink('Изменить',path+'&tax='+entry.id+'#tax-plan')]:[])
     ]),'Налоговые расходы на этот месяц пока не добавлены.',true)+editor)+'</div>';
 }
-function expertPayoutPanel(state,requests,period,viewer,query) {
+function expertPayoutPanel(state,requests,period,viewer,query,inline=false) {
   const path='?tab=plan&period='+period;
   const experts=state.users.filter(user=>user.role==='staff'&&(user.expertProfile||user.guest));
   const selected=experts.find(user=>user.id===query.get('expertProfile'));
   const otherMonths=new Map();
   for(const {submission:r} of state.expertPayouts||[]) {
-    if(r?.selfService&&!r.demo&&!r.document&&!r.returned&&!r.paid&&!r.expertSignature&&r.period&&r.period!==period)
+    if(r?.selfService&&!r.demo&&!r.paid&&!r.expertSignature&&r.period&&r.period!==period)
       otherMonths.set(r.period,(otherMonths.get(r.period)||0)+1);
   }
   const otherInbox=otherMonths.size?'<p>Полученные заявки за другие месяцы · '+[...otherMonths].sort().reverse()
@@ -1402,6 +1418,7 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
   function paymentActions(entry,owner) {
     const request=entry.submission;
     if(request.paid) return '';
+    if(inline&&request.selfService&&!request.expertSignature)return '<p>'+esc(request.issue||(!isReady(entry)?'Проверьте договор, ФИО и реквизиты':'Ожидаем эксперта'))+'</p>';
     const key=requestKey(entry.id);
     if(request.selfService&&!request.expertSignature) {
       if(request.document||request.returned||!owner||viewer?.role!=='admin') return '';
@@ -1411,14 +1428,15 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
     }
     if(!request.approved) return form(path,'expert-approve','','Согласовать',key);
     const back=form(path,'expert-return',request.selfService?input('Что нужно исправить','reason','text','','required maxlength="500"'):'',
-      request.selfService?'Вернуть эксперту':'Вернуть на проверку',key);
+      request.selfService?'Вернуть эксперту':'Вернуть на проверку',key+hidden('version',request.document?.version||''));
+    if(inline)return request.prepared?'':back;
     if(!request.prepared) {
       const contract=request.selfService?{...request.document.contract,contractDate:request.document.contract.date}:owner?.expertProfile;
       const defaultPurpose=contract?.number&&contract.contractDate&&expertTypes[contract.type]
         ?'Оплата по договору '+(contract.type==='author'?'авторского заказа':'возмездного оказания услуг')+
           ' № '+contract.number+' от '+contractDate(contract.contractDate)+' г.':'';
       const purpose=contract?.purposeTemplate||defaultPurpose;
-      return form(path,'expert-prepare',input('Назначение платежа','purpose','text',purpose,'required maxlength="300"'),'Подготовить платёжку',key)+back;
+      return form(path,'expert-prepare',(request.expertSignature?.review?check('Сверил акт','reviewed',false,true):'')+input('Назначение платежа','purpose','text',purpose,'required maxlength="300"'),'Подготовить платёжку',key)+back;
     }
     return form(path,'expert-paid',input('Номер платёжного поручения','paymentNumber','text','','required maxlength="80"')+
       input('Дата оплаты','paymentDate','date',moscowToday(),'required')+(request.selfService?
@@ -1456,6 +1474,7 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
   }),'Заявок за выбранный месяц пока нет.',true);
   const visible=requests.filter(entry=>(!expertFilter||entry.owner===expertFilter)&&(!statusFilter||status(entry.submission)===statusFilter)&&
     (!readyFilter||(readyFilter==='ready')===isReady(entry)));
+  if(inline)return requestTable(requests);
   const paid=visible.filter(entry=>entry.submission.paid);
   const profile=selected?.expertProfile||contractorName(selected);
   const field=(label,key,type='text')=>input(label,key,type,profile[key]);
@@ -1490,7 +1509,10 @@ function expertPayoutPanel(state,requests,period,viewer,query) {
       requiredBank.every(key=>user.requisites?.[key])?'Заполнены':'Требуют сверки',esc(info.amountHint||'—')];
   }),'Профилей пока нет.',true);
   return '<div id="expert-registry">'+block('Гости-эксперты','<p>'+getlink('Общая форма заявки для гостей','expert-payout/')+'</p>'+
-    otherInbox+filter+requestTable(visible.filter(entry=>!entry.submission.paid).sort((a,b)=>String(b.submission.at).localeCompare(String(a.submission.at))))+(paid.length?details('Оплачено · '+paid.length,requestTable(paid)):'')+
+    (state.expertActBatch?'<p>Анкеты до обновления · сформировано '+state.expertActBatch.created+' · требовали сверки '+state.expertActBatch.review+' · ошибок '+state.expertActBatch.errors+'</p>':'')+
+    otherInbox+(viewer?.role==='admin'&&!viewer.testRun?
+      (requests.some(e=>e.submission.demo)?details('Демо',requestTable(requests.filter(e=>e.submission.demo))):''):
+      filter+requestTable(visible.filter(entry=>!entry.submission.paid))+(paid.length?details('Оплачено · '+paid.length,requestTable(paid)):''))+
     profileEditor+details('Реестр экспертов · '+experts.length,registry)+importPanel)+'</div>';
 }
 function contractArchive(){
@@ -1516,13 +1538,14 @@ function latestAgreement(state,member,archive){
     (links.join('<br>')||(archive?'Файл за эту дату не найден':'Архив недоступен')+' · '+getlink('Проверить',profile+'&contract='+c.date+'#contract-dates'))+'</small>';
 }
 
-function payoutBoard(state,period,commissions,archive){
+function payoutBoard(state,period,commissions,archive,viewer,query){
   const rows=payoutRows(state,period,commissions);
   const sum=list=>list.reduce((n,r)=>n+r.amount,0);
   const group=k=>rows.filter(r=>r.stage===k);
   const ready=group('ready'),prepared=group('prepared'),paid=group('paid'),waiting=group('waiting');
-  const metrics=[['all','Всего к выплате',rows],['ready','Подготовить платёжки',ready],['prepared','Сформированы',prepared],
-    ['paid','Оплачено',paid],['remaining','Осталось оплатить',rows.filter(r=>r.stage!=='paid')]];
+  const payable=rows.filter(r=>r.kind!=='expert'||r.stage!=='waiting');
+  const metrics=[['all','Всего к выплате',payable],['ready','Подготовить платёжки',ready],['prepared','Сформированы',prepared],
+    ['paid','Оплачено',paid],['remaining','Осталось оплатить',payable.filter(r=>r.stage!=='paid')]];
   const today=moscowToday();
   const post=(op,r,content)=>'<form method="post" action="/finance/?period='+period+'" enctype="multipart/form-data" data-stage-form="'+op+'">'+
     hidden('action','plan-stage')+hidden('op',op)+hidden('period',period)+hidden('target',r?.key||'')+
@@ -1548,17 +1571,21 @@ function payoutBoard(state,period,commissions,archive){
     const s=r.entry.submission,c=s.document?.contract||r.user?.expertProfile;
     const purpose=c?.purposeTemplate||(c?.number?'Оплата по договору '+(c.type==='author'?'авторского заказа':'возмездного оказания услуг')+
       ' № '+c.number+' от '+contractDate(c.date||c.contractDate)+' г.':'');
-    return post('prepare',r,input('Назначение платежа','purpose','text',purpose,'required maxlength="300"')+box);
+    const missing=['fullName','account','bank','bik','correspondent'].filter(k=>!r.user?.requisites?.[k]);
+    if(missing.length)return getlink('Дополнить реквизиты · '+missing.map(k=>requisitesFields[k]).join(', '),'?tab=plan&period='+period+'&expertProfile='+r.owner+'#expert-registry');
+    return post('prepare',r,(s.expertSignature?.review?check('Сверил подписанный PDF с актом','reviewed',false,true):'')+input('Назначение платежа','purpose','text',purpose,'required maxlength="300"')+box);
   }
   function line(r){
     const who=r.kind==='case'?getlink(r.name,r.item?'?case='+r.item.id:'?tab=people&person='+r.owner):
-      r.kind==='expert'?'<a href="#expert-registry">'+esc(r.name)+'</a>':getlink(r.name,'?tab=ads-month&period='+period);
+      r.kind==='expert'?esc(r.name):getlink(r.name,'?tab=ads-month&period='+period);
     const category=r.kind==='case'?'Подрядчик':r.kind==='expert'?'Гость-эксперт':'Комиссия за трафик';
-    const reason=r.stage==='ready'?'Готово к оплате':r.stage==='prepared'?'Платёжка сформирована':r.reason;
+    const reason=r.kind==='expert'&&r.stage==='waiting'&&r.entry.submission.selfService?(r.entry.submission.issue?'Ошибка реквизитов':r.entry.submission.returned?'Возвращено эксперту':'Ожидаем эксперта'):r.stage==='ready'?'Готово к оплате':r.stage==='prepared'?'Платёжка сформирована':r.reason;
     const mark=state.planMarks?.[period]?.[r.key];
     const by=mark?.by&&state.users.find(u=>u.id===mark.by);
-    return '<article class="pay-line" data-row="'+esc(r.key)+'"><div><strong>'+who+'</strong><small>'+category+
-      (r.item?.label?' · '+esc(r.item.label):'')+'</small>'+(r.kind==='case'?latestAgreement(state,r.user,archive):'')+
+    const extra=r.kind==='expert'?details('Заявка · '+(r.entry.submission.document?'Акт № '+r.entry.submission.document.number+' · ':'')+
+      (r.entry.submission.lines?.length||0)+' мероприятий',expertPayoutPanel(state,[r.entry],period,viewer,query,true)):'';
+    return '<article class="pay-line" data-kind="'+r.kind+'" data-row="'+esc(r.key)+'"><div><strong>'+who+'</strong><small>'+category+
+      (r.item?.label?' · '+esc(r.item.label):'')+'</small>'+(r.kind==='case'?latestAgreement(state,r.user,archive):'')+extra+
       '</div><strong>'+money(r.amount)+'</strong><div>'+esc(reason)+
       (r.warning?'<p role="alert">Данные изменились. Сверьте платёжку заново.</p>':'')+
       (by?'<small>'+esc(by.name)+' · '+date(mark.at)+'</small>':'')+'</div><div>'+action(r)+'</div></article>';
@@ -1570,8 +1597,13 @@ function payoutBoard(state,period,commissions,archive){
   return '<section class="pay-board" data-period="'+period+'"><div class="pay-metrics">'+metrics.map(([k,label,list])=>
     '<button type="button" data-filter="'+k+'" aria-pressed="'+(k==='all')+'"><h2>'+label+'</h2><strong>'+money(sum(list))+'</strong><small>'+'Позиций · '+list.length+'</small></button>').join('')+
     '</div><p class="muted">Выплаты подрядчикам, комиссии и гости. Отмечайте оплату только после перевода в банке. Возвраты и налоги — отдельно ниже.</p>'+
+    '<div class="grid"><label>Поиск по получателю<input type="search" data-pay-search></label>'+
+    '<label>Получатели<select data-pay-kind><option value="">Все</option><option value="expert">Гости-эксперты</option><option value="case">Подрядчики</option><option value="ad">Трафик</option></select></label>'+
+    '<label>По фамилии<select data-pay-sort><option value="asc">А → Я</option><option value="desc">Я → А</option></select></label></div>'+
     section('ready','Подготовить платёжки',ready)+section('prepared','Платёжки сформированы',prepared)+
-    section('waiting','Ожидаем документы',waiting)+section('paid','Оплачено',paid,true)+'</section>';
+    section('waiting','Ожидаем документы',waiting.filter(r=>r.kind!=='expert'))+
+    section('attention','Требует внимания',waiting.filter(r=>r.kind==='expert'&&(r.entry.submission.issue||!r.user?.requisites?.fullName||!expertDocumentContracts(r.user,r.entry.submission.lines).length)))+
+    section('guests','Ожидаем эксперта',waiting.filter(r=>r.kind==='expert'&&!r.entry.submission.issue&&r.user?.requisites?.fullName&&expertDocumentContracts(r.user,r.entry.submission.lines).length),true)+section('paid','Оплачено',paid,true)+'</section>';
 }
 function adminHome(state,query,showPlan=false,viewer) {
   const showLatest=viewer?.role==='admin'&&!viewer.testRun;
@@ -1622,7 +1654,7 @@ function adminHome(state,query,showPlan=false,viewer) {
   const adTotal=adRemaining+adPaid;
   const expertRequests=(state.expertPayouts||[]).filter(entry=>entry.submission?.period===period);
   const actualExpertRequests=expertRequests.filter(entry=>!entry.submission.demo);
-  const expertPending=actualExpertRequests.reduce((sum,{submission:s})=>sum+(s.selfService&&!s.expertSignature&&!s.paid?s.amount:0),0);
+  const expertPending=actualExpertRequests.reduce((sum,{submission:s})=>sum+(!s.paid&&(!s.approved||s.selfService&&(!s.document||!s.expertSignature||s.expertSignature.version!==s.document.version))?s.amount:0),0);
   const expertTotal=actualExpertRequests.reduce((sum,invite)=>sum+invite.submission.amount,0);
   const expertPaid=actualExpertRequests.reduce((sum,invite)=>sum+(invite.submission.paid?invite.submission.amount:0),0);
   const monthSetting=details('Какой месяц открывать в начале месяца',
@@ -1641,13 +1673,13 @@ function adminHome(state,query,showPlan=false,viewer) {
   const paidCommissions=commissions.filter(row=>row.paid>0&&!row.remaining);
   const board=showLatest&&!state.testRun;
   return '<h1>План выплат</h1>'+html+
-    (board?'<script defer src="/smz/payment-copy.js?v=stages1"></script><div id="pay-feedback" role="status" aria-live="polite"></div><div id="pay-content">'+payoutBoard(state,period,commissions,archive)+
+    (board?'<script defer src="/smz/payment-copy.js?v=expert3"></script><div id="pay-feedback" role="status" aria-live="polite"></div><div id="pay-content">'+payoutBoard(state,period,commissions,archive,viewer,query)+
       '<details class="pay-extra"><summary>Общий бюджет с возвратами и подробные расчёты</summary>':'')+
     '<div class="stats"><section class="card stat"><h2>Осталось оплатить</h2><strong>'+money(remaining+reimbursements.remaining+adRemaining+expertTotal-expertPaid-expertPending)+'</strong></section>'+
     '<section class="card stat"><h2>Оплачено</h2><strong>'+money(paid+reimbursements.paid+adPaid+expertPaid)+'</strong></section></div>'+
     (state.testRun?'':'<p><a class="button" href="/smz/test/">Тестовый прогон выплаты</a></p>'+monthSetting)+state.users.filter(person=>person.active).map(person=>contractWarnings(person,true)).join('')+
-    '<section class="card stat action"><h2>План выплат за '+esc(period)+'</h2><strong class="plan-amount">'+money(planned+reimbursements.remaining+reimbursements.paid+adTotal+expertTotal)+'</strong>'+
-    '<p>Самозанятые '+money(planned)+' · Комиссии таргетологов '+money(adTotal)+' · Гости-эксперты '+money(expertTotal)+(expertPending?' (из них до подписания '+money(expertPending)+')':'')+' · Возврат личных расходов '+money(reimbursements.remaining+reimbursements.paid)+'</p></section>'+
+    '<section class="card stat action"><h2>План выплат за '+esc(period)+'</h2><strong class="plan-amount">'+money(planned+reimbursements.remaining+reimbursements.paid+adTotal+expertTotal-expertPending)+'</strong>'+
+    '<p>Самозанятые '+money(planned)+' · Комиссии таргетологов '+money(adTotal)+' · Гости-эксперты '+money(expertTotal-expertPending)+(expertPending?' (отдельно до подписания '+money(expertPending)+')':'')+' · Возврат личных расходов '+money(reimbursements.remaining+reimbursements.paid)+'</p></section>'+
     contractors+
 
     block('Таргет', '<p class="muted">В план входит только комиссия. Пока месячного отчёта нет, комиссия считается по недельным отчётам с началом в этом месяце.</p>'+commissionTable(commissions.filter(row=>row.remaining||!row.paid).map(commissionRow),'Нет комиссий к оплате.'))+

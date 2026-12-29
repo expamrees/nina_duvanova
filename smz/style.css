@@ -495,3 +495,8 @@ form:has([data-payment-breakdown]) button:disabled{opacity:.55;cursor:default}
 [data-ad-form] output{display:block;white-space:pre-line;font-size:.94rem;line-height:1.65;margin-top:.6rem}
 [data-ad-form] [role=alert]:not(:empty){background:#fff1f0;color:#912222;padding:12px;border-radius:8px}
 .ad-total{padding:14px 18px;background:#edf3fe;color:#19395b;border-radius:12px;margin:12px 0}
+
+.pay-board [hidden]{display:none!important}
+.pay-line:has(details[open]){display:block}
+.pay-line:has(details[open])>div{margin-block:12px}
+.expert-sum{position:sticky;bottom:8px;z-index:2;background:#183650;color:white;padding:12px 16px;border-radius:10px;font-weight:600}
