@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,9 +53,9 @@ function http(path, { internal = false, body, cookie, requestOrigin } = {}) {
   });
 }
 
-async function startCabinet(data) {
+async function startCabinet(data, plugin = join(data, 'absent.mjs')) {
   const app = spawn(process.execPath, ['--input-type=module', '-e', startWithMockVk], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '3296', VK_PUBLIC_PORT: '3297', DATA_DIR: data,
+    env: { ...process.env, POSTDESK_MODULE: plugin, HOST: '127.0.0.1', PORT: '3296', VK_PUBLIC_PORT: '3297', DATA_DIR: data,
       ADMIN_WEB: '1', VK_PUBLIC_ORIGIN: origin, VK_APP_ID: '100', VK_APP_SECRET: 'mock-key',
       VK_GROUP_TOKENS: '{"200":"fixture-a","300":"fixture-b","400":"fixture-c","500":"fixture-denied"}',
       VK_API_VERSION: '5.199', VK_TEST_RECIPIENT_ID: '700' }, stdio: 'inherit',
@@ -97,6 +97,8 @@ test('public cabinet keeps admin and staff sessions across restarts without expo
     const [setCookie] = signedIn.headers['set-cookie'];
     assert.match(setCookie, /Max-Age=31536000; Secure; HttpOnly; SameSite=Lax/);
     const cookie = setCookie.split(';')[0];
+    assert.doesNotMatch((await http('/', { cookie })).data, /href="\/postdesk\/"/);
+    assert.equal((await http('/postdesk/', { cookie })).status, 404);
     const empty = await http('/api/state', { cookie });
     assert.equal(empty.status, 200);
     assert.deepEqual(JSON.parse(empty.data).channels, []);
@@ -158,6 +160,55 @@ test('public cabinet keeps admin and staff sessions across restarts without expo
     assert.equal((await http('/api/state', { cookie: updatedCookie })).status, 200);
     assert.equal((await http('/api/auth/logout', { cookie: updatedCookie, body: {} })).status, 200);
     assert.equal((await http('/api/state', { cookie: updatedCookie })).status, 401);
+  } finally {
+    if (stop) await stop();
+    rmSync(data, { force: true, recursive: true });
+  }
+});
+
+test('posting module receives only cabinet identities and requires a current session', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'cabinet-module-'));
+  const moduleFile = join(data, 'fixture.mjs');
+  writeFileSync(moduleFile, `export function mountCabinet() {
+    return (req, res, identity) => res.end(JSON.stringify(identity));
+  }`);
+  const actual = process.env.TEST_POSTDESK_MODULE;
+  let stop;
+  try {
+    stop = await startCabinet(data, actual || moduleFile);
+    assert.equal((await http('/postdesk/')).headers.location, '/login');
+    assert.equal((await http('/postdesk/media/file')).status, 401);
+    assert.equal((await http('/postdesk/', { internal: true })).status, 404);
+    const body = { action: 'state', login: 'admin' };
+    const route = '/postdesk/api';
+    assert.equal((await http(route, { body })).status, 401);
+    const password = randomUUID();
+    await http('/api/auth/password', { internal: true, body: { login: 'admin', password: 'admin', nextPassword: password } });
+    const signIn = async login => (await http('/api/auth/login', { body: { login, password } })).headers['set-cookie'][0].split(';')[0];
+    const cookie = await signIn('admin');
+    assert.match((await http('/', { cookie })).data, /href="\/postdesk\/"/);
+    assert.equal((await http('/postdesk', { cookie })).headers.location, '/postdesk/');
+    assert.equal((await http(route, { cookie, body, requestOrigin: 'https://other.example.test' })).status, 403);
+    const email = 'staff@example.test';
+    await http('/api/auth/users', { cookie, body: { email, password } });
+    const staff = await signIn(email);
+    const state = async session => JSON.parse((await http(route, { cookie: session, body })).data);
+    if (actual) {
+      assert.equal((await state(cookie)).role, 'owner');
+      assert.equal((await state(staff)).denied, true);
+      assert.equal((await http(route, { cookie, body: { action: 'member', login: email, role: 'viewer' } })).status, 200);
+      assert.equal((await state(staff)).role, 'viewer');
+      assert.equal((await http(route, { cookie: staff, body: { action: 'draft' } })).status, 403);
+      assert.equal((await http(route, { cookie: staff, body: { action: 'setup' } })).status, 403);
+      assert.equal((await http(route, { cookie, body: { action: 'draft', text: 'Example' } })).status, 200);
+      assert.equal((await state(staff)).posts.length, 1);
+      assert.equal((await http('/postdesk/app.js', { cookie })).status, 200);
+    } else {
+      assert.deepEqual(await state(cookie), { login: 'admin', origin, employees: [email] });
+      assert.deepEqual(await state(staff), { login: email, origin, employees: [] });
+    }
+    await http('/api/auth/logout', { cookie: staff, body: {} });
+    assert.equal((await http(route, { cookie: staff, body })).status, 401);
   } finally {
     if (stop) await stop();
     rmSync(data, { force: true, recursive: true });

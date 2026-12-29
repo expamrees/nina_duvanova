@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { createHash, randomInt } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve, extname, basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
   activeGroups, addMembership, audience, byId, campaignFields, createPerson, exclusion, fail, id, messageFields,
@@ -19,6 +20,20 @@ mkdirSync(dataDir, { recursive: true });
 const storage = new DatabaseSync(join(dataDir, 'fedor.sqlite'));
 storage.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, json TEXT NOT NULL);');
 const webAdmin = pilotConfig && process.env.ADMIN_WEB === '1' ? adminAuth(storage) : null;
+// Optional read-only module mount. No separate HTTP listener or client-supplied identity.
+const preview = !pilotConfig && process.env.NODE_ENV !== 'production'
+  && process.env.HOST === '127.0.0.1' && process.env.POSTDESK_PREVIEW === '1';
+const modulePath = resolve(process.env.POSTDESK_MODULE || '/opt/postdesk/server.js');
+let posting;
+if ((webAdmin || preview) && existsSync(modulePath)) {
+  try {
+    process.env.POSTDESK_DATA = join(dataDir, 'postdesk');
+    const plugin = await import(pathToFileURL(modulePath).href);
+    posting = plugin.mountCabinet({ preview });
+  } catch {
+    console.error('Модуль постинга не запустился. Проверьте подключение и доступ к хранилищу.');
+  }
+}
 const testDelivery = webAdmin && pilotConfig.testRecipient ? (() => {
   storage.exec(`CREATE TABLE IF NOT EXISTS vk_test_delivery (
     id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, random_id INTEGER NOT NULL, message_id INTEGER
@@ -382,7 +397,7 @@ async function jsonBody(request, limit = 12 * 1024 * 1024) {
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png' };
 
-function servePage(path, response) {
+function servePage(path, response, showPosting = false) {
   let file;
   if (path === '/') file = 'index.html';
   else if (['/login', '/account'].includes(path) && webAdmin) file = 'account.html';
@@ -393,6 +408,10 @@ function servePage(path, response) {
   let body;
   try { body = readFileSync(join(publicDir, file)); }
   catch { fail('Страница пока недоступна.', 404); }
+  if (file === 'index.html' && showPosting) {
+    body = body.toString().replace('<!-- account-link -->',
+      '<a class="nav-link" href="/postdesk/"><span class="nav-icon" aria-hidden="true">▦</span>Постинг</a><!-- account-link -->');
+  }
   if (file === 'index.html' && webAdmin) body = body.toString().replace('<!-- account-link -->', '<a class="nav-link" href="/account">Настройки входа</a>');
   response.writeHead(200, { 'Content-Type': mime[extname(file)], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   response.end(body);
@@ -484,12 +503,16 @@ const vkServer = pilotConfig && createServer(async (request, response) => {
 
 async function cabinet(request, response, address, local) {
   const path = address.pathname;
+  const postingRoute = path === '/postdesk' || path.startsWith('/postdesk/');
+  const enabled = Boolean(posting && (local ? preview : webAdmin));
+  let cabinetLogin;
   const origin = local ? `http://${request.headers.host}` : pilotConfig.origin;
   if (request.headers.origin && request.headers.origin !== origin) fail('Запрос должен быть отправлен из кабинета.', 403);
   if (webAdmin) {
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'no-referrer');
     const login = local ? 'admin' : webAdmin.session(request, response)?.login;
+    cabinetLogin = login;
     if (path === '/api/auth/status' && request.method === 'GET') {
       return responseJson(response, { configured: webAdmin.configured(), local, authenticated: Boolean(login), login: login || '' });
     }
@@ -502,7 +525,7 @@ async function cabinet(request, response, address, local) {
     }
     if (!login) {
       if (request.method === 'GET' && ['/login', '/styles.css', '/account.css', '/account.js'].includes(path)) return servePage(path, response);
-      if (request.method === 'GET' && !path.startsWith('/api/')) {
+      if (request.method === 'GET' && !path.startsWith('/api/') && (!postingRoute || ['/postdesk', '/postdesk/'].includes(path))) {
         response.writeHead(303, { Location: '/login', 'Cache-Control': 'no-store' });
         return response.end();
       }
@@ -522,6 +545,18 @@ async function cabinet(request, response, address, local) {
       webAdmin.logout(request, response);
       return responseJson(response, { ok: true });
     }
+  }
+  if (postingRoute) {
+    if (!enabled) fail('Раздел недоступен.', 404);
+    if (request.method === 'POST' && request.headers.origin !== origin) fail('Неверный источник.', 403);
+    if (path === '/postdesk') {
+      response.writeHead(308, { Location: '/postdesk/', 'Cache-Control': 'no-store' });
+      return response.end();
+    }
+    return await posting(request, response, {
+      login: preview ? 'admin' : cabinetLogin, origin,
+      employees: cabinetLogin === 'admin' ? webAdmin.users().map(user => user.email) : [],
+    });
   }
   if (request.method === 'GET' && path.startsWith('/api/')) return responseJson(response, readApi(read(), path, address.searchParams));
   if (request.method === 'POST' && path === '/api/vk/test-send') return responseJson(response, await sendVkTest(await jsonBody(request, 16384)));
@@ -543,7 +578,7 @@ async function cabinet(request, response, address, local) {
     response.writeHead(302, { Location: destination, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     return response.end();
   }
-  if (request.method === 'GET') return servePage(path, response);
+  if (request.method === 'GET') return servePage(path, response, enabled);
   fail('Метод запроса не поддерживается.', 405);
 }
 
