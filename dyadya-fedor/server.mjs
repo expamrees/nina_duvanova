@@ -482,6 +482,13 @@ const vkServer = pilotConfig && createServer(async (request, response) => {
     if (request.headers.host !== pilotConfig.host) fail('Страница не найдена.', 404);
     const address = new URL(request.url, pilotConfig.origin);
     const { pathname: path, searchParams } = address;
+    if (path.startsWith('/postdesk/factory/v1/')) {
+      const route = path.slice('/postdesk/factory/v1'.length);
+      const allowed = (request.method === 'GET' && /^\/(connection|posts(?:\/[a-f0-9-]{36})?)$/.test(route))
+        || (request.method === 'POST' && ['/assets', '/drafts', '/schedules'].includes(route));
+      if (!allowed || !webAdmin || !posting?.factoryApi) fail('Страница не найдена.', 404);
+      return await posting.factoryApi(request, response, pilotConfig.origin);
+    }
     const event = /^\/postdesk\/max-events\/([a-f0-9-]{36})$/.exec(path);
     if (event && request.method === 'POST' && webAdmin && posting?.maxEvent) {
       return await posting.maxEvent(request, response, event[1]);
@@ -530,7 +537,9 @@ async function cabinet(request, response, address, local) {
     if (!login) {
       if (request.method === 'GET' && ['/login', '/styles.css', '/account.css', '/account.js'].includes(path)) return servePage(path, response);
       if (request.method === 'GET' && !path.startsWith('/api/') && (!postingRoute || ['/postdesk', '/postdesk/'].includes(path))) {
-        response.writeHead(303, { Location: '/login', 'Cache-Control': 'no-store' });
+        const post = postingRoute && address.searchParams.get('post');
+        const loginUrl = post && /^[a-f0-9-]{36}$/.test(post) ? '/login?post=' + post : '/login';
+        response.writeHead(303, { Location: loginUrl, 'Cache-Control': 'no-store' });
         return response.end();
       }
       fail('Войдите в кабинет.', 401);
@@ -559,6 +568,7 @@ async function cabinet(request, response, address, local) {
     }
     return await posting(request, response, {
       login: preview ? 'admin' : cabinetLogin, origin,
+      ...(!local && typeof posting.factoryApi === 'function' ? { factoryApi: true } : {}),
       ...(!local && typeof posting.maxEvent === 'function' ? { maxEvents: true } : {}),
       employees: cabinetLogin === 'admin' ? webAdmin.users().map(user => user.email) : [],
     });
