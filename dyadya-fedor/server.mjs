@@ -482,6 +482,10 @@ const vkServer = pilotConfig && createServer(async (request, response) => {
     if (request.headers.host !== pilotConfig.host) fail('Страница не найдена.', 404);
     const address = new URL(request.url, pilotConfig.origin);
     const { pathname: path, searchParams } = address;
+    const event = /^\/postdesk\/max-events\/([a-f0-9-]{36})$/.exec(path);
+    if (event && request.method === 'POST' && webAdmin && posting?.maxEvent) {
+      return await posting.maxEvent(request, response, event[1]);
+    }
     if (request.method === 'POST' && path === '/api/vk') {
       if (request.headers.origin !== pilotConfig.origin) fail('Не удалось подтвердить адрес приложения.', 403);
       return responseJson(response, await vkAction(await jsonBody(request, 16384)));
@@ -555,6 +559,7 @@ async function cabinet(request, response, address, local) {
     }
     return await posting(request, response, {
       login: preview ? 'admin' : cabinetLogin, origin,
+      ...(!local && typeof posting.maxEvent === 'function' ? { maxEvents: true } : {}),
       employees: cabinetLogin === 'admin' ? webAdmin.users().map(user => user.email) : [],
     });
   }
