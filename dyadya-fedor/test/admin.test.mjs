@@ -195,6 +195,9 @@ test('posting module receives only cabinet identities and requires a current ses
     const state = async session => JSON.parse((await http(route, { cookie: session, body })).data);
     if (actual) {
       assert.equal((await state(cookie)).role, 'owner');
+      assert.equal((await state(cookie)).maxEvents, true);
+      assert.equal((await http('/postdesk/max-events/' + randomUUID(), { body: {} })).status, 403);
+      assert.equal((await http('/postdesk/api', { body })).status, 401);
       assert.equal((await state(staff)).denied, true);
       assert.equal((await http(route, { cookie, body: { action: 'member', login: email, role: 'viewer' } })).status, 200);
       assert.equal((await state(staff)).role, 'viewer');
