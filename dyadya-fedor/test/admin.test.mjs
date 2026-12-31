@@ -31,12 +31,17 @@ globalThis.fetch = async (url, { body }) => {
 await import('./server.mjs');
 `;
 
-function http(path, { internal = false, body, cookie, requestOrigin } = {}) {
+function http(path, { internal = false, body, cookie, requestOrigin, serviceKey, operation } = {}) {
   const headers = internal ? {} : { Host: new URL(origin).host };
   if (body) {
     headers['Content-Type'] = 'application/json';
     headers.Origin = requestOrigin || (internal ? local : origin);
   }
+  if (serviceKey) {
+    headers.Authorization = 'Bearer ' + serviceKey;
+    delete headers.Origin;
+  }
+  if (operation) headers['Idempotency-Key'] = operation;
   if (cookie) headers.Cookie = cookie;
   return new Promise((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: internal ? 3296 : 3297, path,
@@ -193,6 +198,11 @@ test('posting module receives only cabinet identities and requires a current ses
     await http('/api/auth/users', { cookie, body: { email, password } });
     const staff = await signIn(email);
     const state = async session => JSON.parse((await http(route, { cookie: session, body })).data);
+    const api = '/postdesk/factory/v1';
+    const target = randomUUID();
+    assert.equal((await http('/postdesk/?post=' + target)).headers.location, '/login?post=' + target);
+    assert.equal((await http(api + '/admin', { cookie })).status, 404);
+    assert.equal((await http(api + '/connection', { cookie })).status, actual ? 401 : 404);
     if (actual) {
       assert.equal((await state(cookie)).role, 'owner');
       assert.equal((await state(cookie)).maxEvents, true);
@@ -206,6 +216,19 @@ test('posting module receives only cabinet identities and requires a current ses
       assert.equal((await http(route, { cookie, body: { action: 'draft', text: 'Example' } })).status, 200);
       assert.equal((await state(staff)).posts.length, 1);
       assert.equal((await http('/postdesk/app.js', { cookie })).status, 200);
+      const issued = await http(route, { cookie, body: { action: 'factorySave', name: 'Test', channels: [] } });
+      assert.equal(issued.status, 200);
+      const serviceKey = JSON.parse(issued.data).key;
+      assert.equal((await http(api + '/connection', { serviceKey })).status, 200);
+      const draft = { external_id: 'sample', source_revision: '1', text: 'Example' };
+      const received = await http(api + '/drafts', { serviceKey, body: draft, operation: 'one' });
+      assert.equal(received.status, 201);
+      const id = JSON.parse(received.data).id;
+      assert.equal((await http(api + '/posts/' + id, { serviceKey })).status, 200);
+      assert.equal((await http(api + '/posts?external_id=sample', { serviceKey })).status, 200);
+      assert.equal((await http(api + '/schedules', { serviceKey, body: draft, operation: 'two' })).status, 409);
+      assert.equal((await http(route, { serviceKey, body })).status, 403);
+      assert.equal((await http('/postdesk/v1/drafts', { cookie, body: draft })).status, 403);
     } else {
       assert.deepEqual(await state(cookie), { login: 'admin', origin, employees: [email] });
       assert.deepEqual(await state(staff), { login: email, origin, employees: [] });

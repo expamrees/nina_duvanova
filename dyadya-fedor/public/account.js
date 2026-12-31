@@ -50,8 +50,10 @@ async function showUsers() {
 
 async function start() {
   const state = await api('status');
+  const post = new URLSearchParams(location.search).get('post');
+  const destination = post && /^[a-f0-9-]{36}$/.test(post) ? '/postdesk/?post=' + post : '/';
   if (state.authenticated && !state.local && location.pathname === '/login') {
-    location.replace('/');
+    location.replace(destination);
     return;
   }
   const change = state.local || location.pathname === '/account';
@@ -81,7 +83,7 @@ async function start() {
       if (state.local) {
         status.textContent = 'Пароль сохранён. Теперь можно войти в кабинет по публичному адресу.';
       } else {
-        location.assign(change ? '/login' : '/');
+        location.assign(change ? '/login' : destination);
       }
     } catch (error) {
       status.textContent = error.message;
